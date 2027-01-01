@@ -27,3 +27,4 @@ None left.
 ## Commits
 | Commit | Date | Release | What |
 |---|---|---|---|
+| [24f9819](https://github.com/PuyaYavari/huddle_hub/commit/24f9819b0c23711452c1d70eea54bf0ca708dd2d) | 2027-01-01 | | Activity on project cards; built/stopped as hub.notice or phone push |
