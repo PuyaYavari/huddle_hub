@@ -71,7 +71,7 @@ describe("phones at the hub", () => {
     const [bound] = await hub.start();
     ws = `ws://127.0.0.1:${bound!.port}`;
     base = `http://127.0.0.1:${bound!.port}`;
-    const inv = store.createInvite({ name: "Puya", hubOwner: true }, new Date());
+    const inv = store.createInvite({ name: "Alice", hubOwner: true }, new Date());
     pc = await WsClient.connect(`${ws}/ws`);
     const w = await pc.join(inv.code);
     expect(w).toMatchObject({ type: "hub.welcome", device: "pc", phones: { ready: true }, push: { publicKey: "test-key" } });
@@ -89,7 +89,7 @@ describe("phones at the hub", () => {
     expect(await pair(wrong, "nope-nope")).toMatchObject({ type: "refused" });
     const phone = await WsClient.connect(`${ws}/ws`);
     const w = await pair(phone, r.code as string);
-    expect(w).toMatchObject({ type: "hub.welcome", device: "phone", person: { name: "Puya" } });
+    expect(w).toMatchObject({ type: "hub.welcome", device: "phone", person: { name: "Alice" } });
     expect((w.devices as { kind: string; online: boolean }[]).map((d) => [d.kind, d.online])).toEqual([
       ["pc", false],
       ["phone", true],
@@ -126,7 +126,7 @@ describe("phones at the hub", () => {
     expect(ticket).toBeTruthy();
     const p = await WsClient.connect(`${ws}/p/alpha/ws?ticket=${ticket}`);
     const hw = await p.hello("behind-the-hub");
-    expect(hw).toMatchObject({ type: "welcome", developer: { name: "Puya" } });
+    expect(hw).toMatchObject({ type: "welcome", developer: { name: "Alice" } });
     expect(hw.local).toBeUndefined();
     await expect(WsClient.connect(`${ws}/p/alpha/ws?ticket=${ticket}`)).rejects.toThrow(/401/);
     p.close();

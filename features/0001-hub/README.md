@@ -1,6 +1,6 @@
 # Hub
 
-**Status:** Done (2027-01-01, confirmed by Puya; agreed 2027-01-01; broken down from product 0004 on 2027-01-01) · **Project:** hub (`hub/`)
+**Status:** Done (2027-01-01, confirmed by the owner; agreed 2027-01-01; broken down from product 0004 on 2027-01-01) · **Project:** hub (`hub/`)
 **Related:** host 0007 Behind the hub, client 0006 Projects
 **Product feature:** [0004 Multi-project hub](../../../features/0004-multi-project-hub/README.md)
 
@@ -15,9 +15,9 @@ The hub itself: one process (`huddle-hub start`, in a console window) that holds
 - **Badges across projects** (decision 14): what waits for someone in a project they aren't connected to (kept questions, commands) is sent to their app through the hub.
 - **Port 7420, the old apps and the app files** (decisions 15, 16, 22): the hub takes 7420 and answers 0.3.x apps with "update required" (protocol 2.0); it serves the installer and updates (`huddle-hub publish-app`).
 - **Usage** (decision 17): all leads use the machine's `claude login`; the hub collects usage per project and day and pauses every lead when one hits the limit.
-- **Adopting PuyaCraft** (decision 7): the running host's data folder becomes the first project with its data kept; its owner and developers become hub accounts with their tokens, so apps move without a new invite.
+- **Adopting the first project** (decision 7): the running host's data folder becomes the first project with its data kept; its owner and developers become hub accounts with their tokens, so apps move without a new invite.
 - **Activity log** (decision 11): hosts started/stopped, access changes, sign-ins.
-- **Testing** (decision 23): tests with real child hosts on localhost; a dry run of the PuyaCraft migration on a copy before the real move.
+- **Testing** (decision 23): tests with real child hosts on localhost; a dry run of the first project's migration on a copy before the real move.
 
 ## Decisions
 | # | Decision | Why |
@@ -25,10 +25,10 @@ The hub itself: one process (`huddle-hub start`, in a console window) that holds
 | 1 | **Hub ↔ host control goes over Node's IPC channel of the child process** (`fork`): state, who is connected, waiting counts, usage and the usage limit, "lead idle", settings, pause, disconnect someone, stop. No extra port or auth (only the parent can use it); it closes by itself when either side dies; messages checked with zod. Dropped: a local WebSocket the host opens to the hub | Recommended and chosen (2027-01-01); shared with host 0007 |
 | 2 | **The pass is a header on the forwarded request:** `X-Huddle-Pass: <person id, name, role, expiry>.<HMAC-SHA256>`, the key a random secret the hub gives each host at start over IPC (never on the host's disk), valid 60 s, only to open the connection; the host ignores the header from anything but the hub's forward (it listens only on 127.0.0.1 and the hub strips a client-sent one). Works for WebSocket, git and files alike. Dropped: a first WebSocket message (WebSocket only) | Recommended and chosen (2027-01-01); shared with host 0007 |
 | 3 | **Forwarding is a small reverse proxy in the hub for `/p/<project>/…`:** HTTP (git smart HTTP, files) piped with Node's `http`, WebSockets by piping the upgraded socket; the hub checks access and adds the pass first. No dependency. Dropped: the http-proxy library | Recommended and chosen (2027-01-01) |
-| 4 | **The host keeps its developer rows, keyed by the hub's person id.** A pass for someone the host hasn't seen adds a row; adopting PuyaCraft gives Puya's and Adrian's existing rows their hub ids, so their answers, kept questions and history stay theirs. Dropped: hosts keeping no people (every table referring to a developer would change) | Recommended and chosen (2027-01-01); shared with host 0007 |
+| 4 | **The host keeps its developer rows, keyed by the hub's person id.** A pass for someone the host hasn't seen adds a row; adopting the first project gives the owner's and the developer's existing rows their hub ids, so their answers, kept questions and history stay theirs. Dropped: hosts keeping no people (every table referring to a developer would change) | Recommended and chosen (2027-01-01); shared with host 0007 |
 | 5 | **Command line: `start`, `publish-app`, `adopt`, `status`.** `huddle-hub start` (the first run, with nothing to adopt, creates the owner invite and prints it), `huddle-hub publish-app`, `huddle-hub adopt --codebase <dir>` (imports a stopped host's data folder as a project), `huddle-hub status`. Projects, users and access are managed from the owner's hub view in the app. Dropped: everything on the command line too | Recommended and chosen (2027-01-01) |
-| 6 | **Adopting a host makes its owner the hub owner with the same token;** its developers become hub accounts with their tokens and developer access to that project. Puya's and Adrian's apps sign in to the hub without a new invite. Dropped: a fresh owner invite | Recommended and chosen (2027-01-01) |
-| 7 | **One device per person, as today:** joining from a new device replaces the old one (its token stops working). Dropped: several devices per person | Puya (2027-01-01), reason not recorded |
+| 6 | **Adopting a host makes its owner the hub owner with the same token;** its developers become hub accounts with their tokens and developer access to that project. The owner's and the developer's apps sign in to the hub without a new invite. Dropped: a fresh owner invite | Recommended and chosen (2027-01-01) |
+| 7 | **One device per person, as today:** joining from a new device replaces the old one (its token stops working). Dropped: several devices per person | The owner (2027-01-01), reason not recorded |
 | 8 | **Sign-in ends with `hub.welcome`:** the person, whether they're the hub owner, their projects (role, state, waiting counts), the newest app version; then pushes for project state changes, badges and access changes. Opening a project is a `project.open` request; the hub wakes the host and replies with its path (`/p/<id>/ws`) once it's ready. Dropped: separate requests for each part | Recommended and chosen (2027-01-01) |
 | 9 | **The store** (below): people (one token each), invites with grants, projects with settings, access rows for everyone but the hub owner, usage per project and day, the activity log. The pass key is made at each start and kept in memory only | Proposal accepted (2027-01-01) |
 | 10 | **Routes on port 7420:** `/ws` the app's hub connection; `/p/<id>/ws` and `/p/<id>/git/root` forwarded to the project's host (git's token login checked by the hub); `/download` and `/app/…` the app's files; a 0.3.x app's hello gets "update required" | Proposal accepted (2027-01-01) |
@@ -58,7 +58,7 @@ Adopting a host (decision 6) fills `people` and `access` from its developers and
 - Tests (`test/`): the store (8) and the hub with real host processes and no Claude lead (16): sign-in, refusals (bad token, 0.3.x apps get "update client"), a developer's cards and limits, waking a project and forwarding its WebSocket and git with the pass, 401/403/404 on project routes, losing access disconnects and updates the cards, the shared usage pause and resume, the careful stop, a crash restart, invites with grants, signing someone out, adding a project (git and remote checks, starter, huddle.json saved and the lead's note kept), app updates only with a token, the idle stop, failure after three restarts, adopting a host's people and tokens.
 
 ### Differences from the documents
-- **The hub reuses the host's build** (`@huddle/host` by path, importing its compiled `apps`, `net`, `paths`, `log` and store helpers, and forking its `cli.js`) instead of small copies (product 0004 decision 21 said copies). Reason: the hub and its hosts then always run the same build, and the app-release, network and invite-code code isn't duplicated. Confirmed by Puya (2027-01-01); decision 21 updated.
+- **The hub reuses the host's build** (`@huddle/host` by path, importing its compiled `apps`, `net`, `paths`, `log` and store helpers, and forking its `cli.js`) instead of small copies (product 0004 decision 21 said copies). Reason: the hub and its hosts then always run the same build, and the app-release, network and invite-code code isn't duplicated. Confirmed by the owner (2027-01-01); decision 21 updated.
 - **No port column:** each host gets a free local port from the system when it starts; the hub learns it from the host's `ready` report. Nothing needs a fixed port behind the hub.
 - **Settings reach a host at its next start** (model, effort, builder); always on starts it at once.
 - **Badges count questions only** so far (the host reports waiting questions per person); waiting commands aren't counted yet.
@@ -66,7 +66,7 @@ Adopting a host (decision 6) fills `people` and `access` from its developers and
 
 - **Test hooks for the app's tests** (added with client 0006): `HubOptions.processFactory` and `isLocal`, and `src/inprocess.ts` (`InProcessProject`, a host in the test's own process). Not used by `huddle-hub start`.
 
-**Fix after the first new project (2027-01-01, DietBot):** the starter guessed `python -m pytest` with Python >=3.10 for a uv project needing 3.13, so the command failed. For Python it now uses the project's runner when locked (`uv run --frozen pytest` with uv.lock, `poetry run pytest` with poetry.lock), takes the version from pyproject's `requires-python`, and leaves out the python requirement under uv (uv fetches Python itself). Tests: `test/starter.test.ts`.
+**Fix after the first new project (2027-01-01, a second project):** the starter guessed `python -m pytest` with Python >=3.10 for a uv project needing 3.13, so the command failed. For Python it now uses the project's runner when locked (`uv run --frozen pytest` with uv.lock, `poetry run pytest` with poetry.lock), takes the version from pyproject's `requires-python`, and leaves out the python requirement under uv (uv fetches Python itself). Tests: `test/starter.test.ts`.
 
 ## Commits
 | Commit | Date | Release | What |

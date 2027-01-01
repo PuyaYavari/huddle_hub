@@ -1,0 +1,33 @@
+name: Feature proposal
+description: Propose a new feature or a change in behaviour, to discuss before any code is written.
+labels: [proposal]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Huddle is built discussion first: a feature is talked through and written down as a feature document before it's built. This issue is where that discussion starts. See CONTRIBUTING.md.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is hard or impossible today, and for whom (developers, project owners, the hub owner)?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How you imagine it working. Rough is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered, or how you work around it now.
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Building it
+      options:
+        - label: I'd like to build it myself once it's agreed.

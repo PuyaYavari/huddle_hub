@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in Huddle doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security problem, don't use this form: see SECURITY.md (Security tab → Report a vulnerability).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. Open the project…
+        2. Answer the batch…
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where
+      multiple: true
+      options:
+        - Desktop app
+        - Phone app
+        - Hub
+        - Host / the lead
+        - Docs
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: The app's version (bottom right), and the commit of Huddle the hub runs if you know it.
+      placeholder: app 0.5.2, hub at abc1234
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: The hub's hub.log or the error shown. Remove tokens, invite codes and anything private first.
+      render: text

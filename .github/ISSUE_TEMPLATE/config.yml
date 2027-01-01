@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/PuyaYavari/Huddle_Root/security/advisories/new
+    about: Report it privately, never in a public issue.
+  - name: Setup and user guides
+    url: https://github.com/PuyaYavari/Huddle_Root/tree/master/docs
+    about: How to set up a hub and use the apps.

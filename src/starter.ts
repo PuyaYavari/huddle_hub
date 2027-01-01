@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 type Command = { run: string; cwd?: string; files?: string[] };
 
-/** Folders to look in: the root and its direct subfolders (e.g. PuyaCraft's mod/). */
+/** Folders to look in: the root and its direct subfolders (e.g. a game's mod/). */
 function places(root: string): string[] {
   const subs = readdirSync(root, { withFileTypes: true })
     .filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules")

@@ -56,11 +56,11 @@ async function setup(extra: Partial<ConstructorParameters<typeof Hub>[0]> = {}):
   const [bound] = await hub.start();
   const base = `http://127.0.0.1:${bound!.port}`;
   const ws = `ws://127.0.0.1:${bound!.port}`;
-  const ownerInv = store.createInvite({ name: "Puya", hubOwner: true }, now);
+  const ownerInv = store.createInvite({ name: "Alice", hubOwner: true }, now);
   const c = await WsClient.connect(`${ws}/ws`);
   const welcome = await c.join(ownerInv.code);
   expect(welcome.type).toBe("hub.welcome");
-  const devInv = store.createInvite({ name: "Adrian", grants: [{ projectId: "alpha", role: "developer" }] }, now);
+  const devInv = store.createInvite({ name: "Bob", grants: [{ projectId: "alpha", role: "developer" }] }, now);
   const r = store.redeemInvite(devInv.code, "laptop", now);
   if (!r.ok) throw new Error(r.message);
   return { hub, store, base, ws, owner: { token: welcome.token as string, c }, dev: { token: r.token, id: r.person.id } };
@@ -78,14 +78,14 @@ describe("the hub with real hosts", () => {
   it("welcomes the hub owner with every project, local roots and the view", async () => {
     const c = await WsClient.connect(`${s.ws}/ws`);
     const w = await c.hello(s.owner.token);
-    expect(w).toMatchObject({ type: "hub.welcome", person: { name: "Puya", hubOwner: true } });
+    expect(w).toMatchObject({ type: "hub.welcome", person: { name: "Alice", hubOwner: true } });
     expect((w.projects as { id: string; role: string; state: string }[]).map((p) => [p.id, p.role, p.state])).toEqual([
       ["alpha", "owner", "asleep"],
       ["beta", "owner", "asleep"],
     ]);
     expect(Object.keys(w.local as object)).toEqual(["alpha", "beta"]);
     const v = await c.next("hub.view");
-    expect((v.view as { people: { name: string; online: boolean }[] }).people.map((p) => p.name)).toEqual(["Puya", "Adrian"]);
+    expect((v.view as { people: { name: string; online: boolean }[] }).people.map((p) => p.name)).toEqual(["Alice", "Bob"]);
     // The same sign-in again closes the earlier connection (one at a time); later tests use this one.
     expect(await s.owner.c.next("refused")).toMatchObject({ reason: "duplicate" });
     s.owner.c = c;
@@ -116,7 +116,7 @@ describe("the hub with real hosts", () => {
     expect(cards).toBeTruthy();
     const p = await WsClient.connect(`${s.ws}/p/alpha/ws`, { Authorization: `Bearer ${s.dev.token}` });
     const hw = await p.hello("ignored-behind-the-hub");
-    expect(hw).toMatchObject({ type: "welcome", developer: { name: "Adrian", role: "developer" } });
+    expect(hw).toMatchObject({ type: "welcome", developer: { name: "Bob", role: "developer" } });
     // On the hub's own computer (loopback here) the host offers its codebase folder.
     expect(hw.local).toBeTruthy();
     await until(() => s.hub.process("alpha")!.connected.includes(s.dev.id));
@@ -282,24 +282,24 @@ describe("adopting a host that ran on its own", () => {
       if (!r.ok) throw new Error(r.message);
       return r;
     };
-    const owner = redeem({ name: "Puya", role: "owner" });
-    const dev = redeem({ name: "Adrian", role: "developer" });
+    const owner = redeem({ name: "Alice", role: "owner" });
+    const dev = redeem({ name: "Bob", role: "developer" });
     const gone = redeem({ name: "Gone", role: "developer" });
     host.revoke(gone.developer.name, now);
     host.close();
 
     const store = new HubStore(":memory:");
-    const r = adopt(store, { codebase: root, hostCli, dataDir: data, name: "PuyaCraft" });
-    expect(r.project).toMatchObject({ id: "puyacraft", dataDir: data });
+    const r = adopt(store, { codebase: root, hostCli, dataDir: data, name: "Game" });
+    expect(r.project).toMatchObject({ id: "game", dataDir: data });
     expect(r.people).toEqual([
-      { name: "Puya", role: "owner", hubOwner: true },
-      { name: "Adrian", role: "developer", hubOwner: false },
+      { name: "Alice", role: "owner", hubOwner: true },
+      { name: "Bob", role: "developer", hubOwner: false },
     ]);
     expect(r.skipped).toEqual(["Gone"]);
     const p = store.personByToken(owner.token);
     expect(p && "person" in p && p.person.hubOwner).toBe(true);
     const a = store.personByToken(dev.token);
-    expect(a && "person" in a && store.roleOn(a.person.id, "puyacraft")).toBe("developer");
+    expect(a && "person" in a && store.roleOn(a.person.id, "game")).toBe("developer");
     expect(() => adopt(store, { codebase: root, hostCli, dataDir: data })).toThrow(/already a project/);
   }, 20_000);
 });

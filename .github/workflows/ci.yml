@@ -1,0 +1,28 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      # The hub depends on the host by path (../host), so both are checked out side by side.
+      - uses: actions/checkout@v4
+        with:
+          path: hub
+      - uses: actions/checkout@v4
+        with:
+          repository: PuyaYavari/huddle_host
+          path: host
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: git config --global user.name "CI" && git config --global user.email "ci@example.com"
+      - name: Build the host
+        working-directory: host
+        run: npm ci && npm run build
+      - working-directory: hub
+        run: npm ci
+      - working-directory: hub
+        run: npm test
