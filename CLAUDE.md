@@ -3,7 +3,7 @@
 Runs one Huddle installation for several projects (product feature 0004 Multi-project hub): the accounts, devices and invites, the projects and who may open which, a host process (lead and builder) per project started on demand and stopped when idle, one address and port (7420) that forwards each project's WebSocket, git and files to its host, the desktop app's installer and updates, usage across projects and an activity log. Product goal, architecture, settled decisions and how we work: the root `CLAUDE.md` (Huddle_Root).
 
 ## Status
-0001 Hub is built and tested, waiting for the app side (client 0006) and the PuyaCraft migration; In progress (Puya).
+0001 Hub is built and tested; In progress (Puya) until confirmed. Running on Puya's machine since 2027-01-01 (console window "Huddle hub", port 7420 on 127.0.0.1 and the Tailscale address, data in `%LOCALAPPDATA%\Huddle\hub`), with PuyaCraft adopted as its first project (its host data stays in `%LOCALAPPDATA%\Huddle\host\PuyaCraft-0b0c73a9`) and app 0.4.0 published.
 
 ## Stack
 TypeScript (ESM, strict) on Node 24 or newer (`node:sqlite`), `ws`, `zod` 4, Vitest, like the host. Depends by path on `@huddle/protocol` (`../host/protocol`) and `@huddle/host` (`../host/server`): it imports the host's compiled helpers and forks the host's `dist/cli.js`, so **build the host first** (`npx tsc -b protocol server` in `host/`).
