@@ -1,0 +1,24 @@
+# Activity on cards
+
+**Status:** In progress (agreed 2027-01-01, broken down from product 0007 on 2027-01-01) · **Project:** hub (`hub/`)
+**Related:** host 0009 Agent activity, client 0008 Activity view
+**Product feature:** [0007 Agent activity](../../../features/0007-agent-activity/README.md)
+
+## Goal
+Project cards say when a project's agents are working, and phones get the new notifications.
+
+## Decisions (carried over from product 0007)
+| # | Decision | Why |
+|---|---|---|
+| 1 | **Each project card carries `activity`: `building` (the builder is running) or `lead` (the lead is in a turn)**, from the host's `state` | Product decision 9 |
+| 2 | **Phone pushes for the new notify kinds** `built` and `stopped`, sent like the others (the hub decides who gets one); the desktop app shows the same as a tray notice | Product decision 4 |
+
+## Database
+No database changes.
+
+## Open questions
+None left.
+
+## Commits
+| Commit | Date | Release | What |
+|---|---|---|---|
