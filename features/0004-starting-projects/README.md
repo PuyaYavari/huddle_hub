@@ -1,6 +1,6 @@
 # Starting projects
 
-**Status:** Discussing (started 2027-01-02, broken down from product 0008) · **Project:** hub (`hub/`)
+**Status:** Agreed (2027-01-02, broken down from product 0008) · **Project:** hub (`hub/`)
 **Related:** host 0010 Project setup discussion, client 0009 Start a project
 **Product feature:** [0008 Start a project](../../../features/0008-start-a-project/README.md)
 
@@ -18,15 +18,53 @@ Start a project from a name, create its structure from the templates once the ow
 | 6 | **A project without a remote is allowed when it was started here as local only; "Publish to GitHub" creates its repositories later** | Product decision 9 |
 | 7 | **Hub owner only** | Product decision 11 |
 
+## Decisions (this feature)
+| # | Decision | Why |
+|---|---|---|
+| 8 | **Repositories are named with the product as prefix by default** (`Game_Root`, `game_backend`, `game_app`), editable on the card; folders stay short (`backend/`). Dropped: project names alone, as the owner's command does | Recommended and chosen (2027-01-02): two products with a "backend" would clash on one account |
+| 9 | **Cancelling also deletes the discussion** (the host's data folder of this setup), after asking. Dropped: keeping it and offering to resume | Recommended and chosen (2027-01-02): the data folder follows from the project's path, so the same name would otherwise bring the old talk back |
+| 10 | **Before a default place is set, the form suggests the parent folder most of the hub's projects share**, or Documents; the place last used becomes the default. Dropped: asking the first time | Recommended and chosen (2027-01-02) |
+| 11 | **The templates hold the owner's full development process, made generic**: no personal details, worded for both Huddle and plain Claude Code. Dropped: a shorter version; the lead offering to trim it | Recommended and chosen (2027-01-02) |
+| 12 | **The account is chosen from the logged-in one and its organizations.** Dropped: the logged-in account only | Recommended and chosen (2027-01-02) |
+| 13 | **Once a repository exists on GitHub, a failed creation offers only Retry**, not "continue local only". Dropped: continuing locally anyway | Recommended and chosen (2027-01-02): it would leave the project half on GitHub |
+
+## Design
+**Starting**
+1. Check the name, the folder (missing or empty) and git's user name and email. Nothing is made if a check fails.
+2. Make the folder, `git init -b master`, write and commit a minimal CLAUDE.md, add the project as `setting-up`, give the hub owner the owner role, and start its host in setup mode.
+
+**Creating, after the confirmation.** Each step is stored when done, and checks whether its result already exists before it runs, so a retry never makes anything twice:
+1. With GitHub: check the gh login, and that every repository name is free, before anything is made.
+2. Each sub-project: folder, `git init`, its CLAUDE.md, README.md and features/README.md, first commit.
+3. With GitHub: create each sub-project's repository and push it.
+4. The root: CLAUDE.md, README.md, features/README.md, the VS Code workspace, a starter huddle.json without commands; the sub-projects as submodules (their GitHub address, or `./<folder>` when local); commit.
+5. With GitHub: create the root repository and push it.
+6. Restart the host with a fresh lead to fill in the docs (host 0010); `ready` when it reports back.
+
+A single repository skips steps 2 and 3 and uses the smaller template set.
+
+**Retry:** from the failed step. If GitHub says a name is taken, the owner can change it. A repository counts as ours only if the hub recorded creating it; any other with that name is a conflict, never pushed to.
+
+**Continue local only:** possible while no repository has been created on GitHub; after that, only Retry (some would be there and some not).
+
+**Publish to GitHub (local projects):** the same GitHub checks; create and push each sub-project, change the submodule addresses to GitHub's, commit in the root, create and push the root. The same stored steps and retry. Waits until the project's agents are idle.
+
+**Cancel:** before the confirmation only. The folder is deleted when its files and commits are exactly those the hub made; otherwise it stays and the owner is told where.
+
+**Running git and gh:** with argument lists, never through a shell, since names come from a form. gh uses the login of the hub's computer; the hub stores no GitHub token and writes none to its log.
+
+## Testing
+- Temporary folders, real git and a fake gh: both template sets (no placeholder left), local and GitHub, a failure at every step followed by a retry, a taken name, a hub restart halfway, cancelling with and without the owner's own files, publishing later, a recursive clone of the result, owner only.
+- The real project on the owner's hub (product decision 18).
+
 ## Open questions
-1. The exact steps, their order, and how each is checked before a retry.
-2. How the hub tells that a folder holds only what Huddle created.
-3. The content of the generic templates.
-4. The default place before the owner has set one.
-5. How a local project's submodules are published later (their addresses change).
+None.
 
 ## Database
-A new migration: a setup state on projects (existing rows become ready), the confirmed setup with its steps and results, and the default place. Additive. To be detailed.
+One new migration in the hub's store, additive:
+- **projects:** `setup` (setting-up, creating, failed, writing-docs, ready; existing rows become ready) and `local_only` (existing rows: no).
+- **project_setups:** project, the confirmed card (JSON), the GitHub choice (account, visibility, names), the steps with their results (JSON), started and finished times.
+- **settings:** the default place for new projects.
 
 ## Commits
 | Commit | Date | Release | What |
