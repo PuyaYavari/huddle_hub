@@ -15,7 +15,7 @@ TypeScript (ESM, strict) on Node 24 or newer (`node:sqlite`), `ws`, `zod` 4, Vit
 - `src/inprocess.ts`: `InProcessProject`, for tests only (the app's service and e2e tests): runs a project's `Host` in the test's own process instead of forking. `HubOptions.processFactory` and `isLocal` let tests plug it in and say who counts as on the hub's computer.
 - `src/push.ts`: Web Push to phones (`web-push`, VAPID keys in `vapid.json` in the data folder). `src/tailscale.ts`: the phones' HTTPS address from `tailscale status` / `tailscale serve status`.
 - `src/proxy.ts`: the reverse proxy. `src/store.ts`: `HubStore`. `src/adopt.ts`: adopting a host. `src/starter.ts`: starter huddle.json.
-- `test/`: `store.test.ts`, `hub.test.ts` (real host processes, no lead), `phones.test.ts` (hub 0002), `wsclient.ts` (a scripted WebSocket client). Tests pass `phones` and `pushSender` so they never ask Tailscale or a push service.
+- `test/`: `store.test.ts`, `hub.test.ts` (real host processes, no lead), `phones.test.ts` (hub 0002), `wsclient.ts` (a scripted WebSocket client). Tests pass `phones` and `pushSender` so they never ask Tailscale or a push service. `test/setup.ts` (from `vitest.config.ts`) points `HUDDLE_HOME` at a temporary folder, so projects the tests add never leave data in the machine's real `%LOCALAPPDATA%\Huddle`.
 - Devices (hub 0002): each person has at most one `pc` and one `phone` sign-in (`devices` table), one connection at a time; the phone app is served at `/m/` from `mobile/` in the data folder and reached over HTTPS through `tailscale serve`.
 
 ## Conventions
