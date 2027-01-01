@@ -168,6 +168,27 @@ describe("phones at the hub", () => {
     await until(() => store.device(id, "phone")?.push === null);
   });
 
+  it("shows agents at work on the card, and tells a connected app when a build is ready (hub 0003)", async () => {
+    pc = await WsClient.connect(`${ws}/ws`);
+    await pc.hello(pcToken);
+    expect(await pc.request({ type: "hub.open", projectId: "alpha" }, 30_000)).toMatchObject({ type: "hub.ready" });
+    type Card = { id: string; activity?: string };
+    const id = store.people()[0]!.id;
+    const proc = hub.process("alpha")!;
+    proc.activity = "building";
+    proc.emit("changed");
+    expect(await pc.next("hub.projects", (m) => (m.projects as Card[]).some((c) => c.id === "alpha" && c.activity === "building"))).toBeTruthy();
+    const before = pushes.length;
+    proc.emit("notify", { type: "notify", hubIds: [id], kind: "built", text: "0008 is built and ready to try" });
+    expect(await pc.next("hub.notice")).toMatchObject({ projectId: "alpha", kind: "built", text: "0008 is built and ready to try" });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(pushes.length).toBe(before); // connected: a notice in the app, no phone push
+    proc.activity = undefined;
+    proc.emit("changed");
+    expect(await pc.next("hub.projects", (m) => (m.projects as Card[]).every((c) => !c.activity))).toBeTruthy();
+    pc.close();
+  }, 40_000);
+
   it("signs out the phone alone, and lists each person's devices for the hub owner", async () => {
     pc = await WsClient.connect(`${ws}/ws`);
     await pc.hello(pcToken);

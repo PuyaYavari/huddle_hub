@@ -15,7 +15,7 @@ export interface PushTarget {
 export interface PushPayload {
   title: string;
   body: string;
-  kind: "questions" | "pc" | "approval" | "planning";
+  kind: "questions" | "pc" | "approval" | "planning" | "built" | "stopped";
   projectId: string;
   topicId?: number;
 }

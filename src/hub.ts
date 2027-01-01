@@ -220,6 +220,12 @@ export class Hub {
     proc.on("limit", (reason, until) => this.pauseAll(project.id, reason, until));
     proc.on("notify", (m) => {
       for (const hubId of m.hubIds) {
+        // A connected app shows "built" and "stopped" itself, as a tray notice on the PC (hub 0003 decision 2).
+        const conn = this.online.get(hubId);
+        if ((m.kind === "built" || m.kind === "stopped") && conn) {
+          this.send(conn, { type: "hub.notice", projectId: project.id, kind: m.kind, text: m.text });
+          continue;
+        }
         // PC work always; approvals and planning only when they aren't connected anywhere (hub 0002 decision 7).
         if (m.kind !== "pc" && this.online.has(hubId)) continue;
         void this.pushTo(hubId, { title: project.name, body: m.text, kind: m.kind, projectId: project.id, ...(m.topicId ? { topicId: m.topicId } : {}) });
@@ -575,7 +581,7 @@ export class Hub {
     return this.store.projectsOf(person.id).map(({ project, role }) => {
       const p = this.processes.get(project.id);
       const pc = p?.pcWaiting.get(person.id) ?? 0;
-      return { id: project.id, name: project.name, role, state: p?.state ?? "asleep", waiting: p?.waiting.get(person.id) ?? 0, ...(pc ? { waitingForPc: pc } : {}) };
+      return { id: project.id, name: project.name, role, state: p?.state ?? "asleep", waiting: p?.waiting.get(person.id) ?? 0, ...(pc ? { waitingForPc: pc } : {}), ...(p?.state === "running" && p.activity ? { activity: p.activity } : {}) };
     });
   }
 

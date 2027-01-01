@@ -16,6 +16,11 @@ Project cards say when a project's agents are working, and phones get the new no
 ## Database
 No database changes.
 
+## What was built
+- `src/processes.ts` keeps the `activity` a running host reports (cleared when it exits); `src/hub.ts` puts it on the project cards of running projects.
+- `built` and `stopped` notifications: to a connected app as `hub.notice`, else as a phone push (`src/push.ts` kinds).
+- Test: `test/phones.test.ts` "shows agents at work on the card, and tells a connected app when a build is ready".
+
 ## Open questions
 None left.
 
