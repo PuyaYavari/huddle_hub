@@ -181,6 +181,15 @@ describe("phones at the hub", () => {
     expect(await pc.request({ type: "hub.state" })).toMatchObject({ type: "hub.view" });
   });
 
+  it("tells a PC that's not connected what waits for it, without taking the connection", async () => {
+    expect((await fetch(`${base}/api/cards`)).status).toBe(401);
+    const id = store.people()[0]!.id;
+    hub.process("alpha")!.pcWaiting = new Map([[id, 2]]);
+    const r = await fetch(`${base}/api/cards`, { headers: { Authorization: `Bearer ${pcToken}` } });
+    expect(await r.json()).toMatchObject({ projects: [{ id: "alpha", waitingForPc: 2 }] });
+    expect(await pc.request({ type: "hub.state" })).toMatchObject({ type: "hub.view" });
+  });
+
   it("serves the phone app at /m/ once it's published", async () => {
     expect((await fetch(`${base}/m/`)).status).toBe(503);
     const r0 = await fetch(`${base}/m`, { redirect: "manual" });

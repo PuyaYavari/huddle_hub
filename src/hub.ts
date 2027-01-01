@@ -341,6 +341,13 @@ export class Hub {
     };
     if (this.apps.serve(req, res, authenticate, "Huddle")) return;
     if (this.serveMobile(req, res)) return;
+    if (new URL(req.url ?? "/", "http://hub").pathname === "/api/cards") {
+      // A PC app showing "in use on your phone" asks what waits for it (client 0007 decision 8): no connection taken.
+      const who = this.tokenOf(req);
+      if (!who) return void res.writeHead(401).end();
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ projects: this.cards(who.person) }));
+      return;
+    }
     const route = this.projectRoute(req.url);
     if (route && route.rest.startsWith("/git/")) {
       const deny = (code: number, text: string): void => void
@@ -567,7 +574,8 @@ export class Hub {
   private cards(person: Person): ProjectCard[] {
     return this.store.projectsOf(person.id).map(({ project, role }) => {
       const p = this.processes.get(project.id);
-      return { id: project.id, name: project.name, role, state: p?.state ?? "asleep", waiting: p?.waiting.get(person.id) ?? 0 };
+      const pc = p?.pcWaiting.get(person.id) ?? 0;
+      return { id: project.id, name: project.name, role, state: p?.state ?? "asleep", waiting: p?.waiting.get(person.id) ?? 0, ...(pc ? { waitingForPc: pc } : {}) };
     });
   }
 

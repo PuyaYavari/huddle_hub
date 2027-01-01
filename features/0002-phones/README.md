@@ -43,6 +43,8 @@ None.
 - **The phone app at `/m/`:** static files from `mobile/` in the hub's data folder; unknown routes without an extension get `index.html`; `index.html`, `sw.js` and the manifest are `no-cache`, the rest immutable; 503 until published. `huddle-hub publish-app` also copies `client/out/mobile` (or `--mobile <folder>`) there, swapped in whole.
 - **Tests:** `test/phones.test.ts` (pairing and single use, one connection at a time both ways, the phone can't pair, tickets and no `local` for phones, pushes by kind and the questions gap, a gone subscription, revoking the phone alone and the devices in the view, `/m/`), a store test for pairing. 33 hub tests and 244 host tests pass. The migration was tried on a copy of the real hub store: both people kept their PC sign-in.
 
+- **Later, for client 0007 (2027-01-01):** project cards carry `waitingForPc` (from the host's `state`), and `GET /api/cards` (Bearer token of either device) answers the person's cards without taking the connection: the PC's "in use on your phone" screen shows what waits for it from there. Test in `phones.test.ts`; 34 hub tests pass.
+
 ### Differences from the documents
 - **A ticket for the browser's WebSocket** (not in the decisions): a transport detail the phone needs, because browsers can't send the token in a header.
 - **`people.token_hash` stays as an empty column** and `people.replaced_token_hash` stays on `people` (the "you joined from another device" answer for an old PC token): SQLite can't drop columns cheaply, and nothing reads the old column.

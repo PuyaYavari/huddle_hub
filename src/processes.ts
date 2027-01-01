@@ -41,6 +41,8 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
   error: string | null = null;
   connected: number[] = [];
   waiting = new Map<number, number>();
+  /** Per person: things that wait for their PC (client 0007 decision 8). */
+  pcWaiting = new Map<number, number>();
   busy = false;
   waitingFor: ("lead" | "builder")[] = [];
   /** When someone was last connected or the lead last worked (for idle stops, decision 5). */
@@ -123,6 +125,7 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
       case "state":
         this.connected = m.connected;
         this.waiting = new Map(m.waiting.map((w) => [w.hubId, w.questions]));
+        this.pcWaiting = new Map(m.waiting.filter((w) => w.pc).map((w) => [w.hubId, w.pc!]));
         this.busy = m.busy;
         if (m.connected.length || m.busy) this.lastActive = Date.now();
         break;
