@@ -4,8 +4,12 @@
   "private": true,
   "description": "The Huddle hub: one installation for several projects (product 0004)",
   "type": "module",
-  "engines": { "node": ">=24" },
-  "bin": { "huddle-hub": "dist/cli.js" },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "huddle-hub": "dist/cli.js"
+  },
   "scripts": {
     "build": "tsc -p .",
     "test": "npm run build && vitest run",
@@ -14,11 +18,13 @@
   "dependencies": {
     "@huddle/host": "file:../host/server",
     "@huddle/protocol": "file:../host/protocol",
+    "web-push": "^3.6.7",
     "ws": "^8.18.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.5.0",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"

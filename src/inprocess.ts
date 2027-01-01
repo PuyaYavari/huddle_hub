@@ -50,7 +50,7 @@ export class InProcessProject extends ProjectProcess {
   protected override send(m: HubToHost): void {
     const host = this.host;
     if (!host) return;
-    if (m.type === "disconnect") host.disconnectHub(m.hubId, m.reason);
+    if (m.type === "disconnect") host.disconnectHub(m.hubId, m.reason, m.elsewhere);
     if (m.type === "stop") void this.end(0);
   }
 

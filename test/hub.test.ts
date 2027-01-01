@@ -52,7 +52,7 @@ async function setup(extra: Partial<ConstructorParameters<typeof Hub>[0]> = {}):
   const now = new Date();
   store.addProject({ id: "alpha", name: "Alpha", root: repo(), dataDir: tmp("alpha") }, now);
   store.addProject({ id: "beta", name: "Beta", root: repo(), dataDir: tmp("beta") }, now);
-  const hub = new Hub({ store, dataDir, listen: [{ host: "127.0.0.1", port: 0 }], hostCli, lead: false, pushDelayMs: 20, ...extra });
+  const hub = new Hub({ store, dataDir, listen: [{ host: "127.0.0.1", port: 0 }], hostCli, lead: false, pushDelayMs: 20, phones: { url: null, ready: false, hint: null }, ...extra });
   const [bound] = await hub.start();
   const base = `http://127.0.0.1:${bound!.port}`;
   const ws = `ws://127.0.0.1:${bound!.port}`;

@@ -17,6 +17,8 @@ export interface ProcessEvents {
   changed: [];
   usage: [u: { tokensIn: number; tokensOut: number; cost: number }];
   limit: [reason: string, until: number];
+  /** Something for people's phones (hub 0002 decision 7). */
+  notify: [m: Extract<HostToHub, { type: "notify" }>];
   log: [level: "info" | "warn" | "error", text: string];
 }
 
@@ -130,6 +132,9 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
       case "limit":
         this.emit("limit", m.reason, m.until);
         return;
+      case "notify":
+        this.emit("notify", m);
+        return;
       case "stopping":
         this.waitingFor = m.waitingFor;
         break;
@@ -197,8 +202,8 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
     this.child?.kill();
   }
 
-  disconnect(hubId: number, reason: string): void {
-    this.send({ type: "disconnect", hubId, reason });
+  disconnect(hubId: number, reason: string, elsewhere?: "pc" | "phone"): void {
+    this.send({ type: "disconnect", hubId, reason, ...(elsewhere ? { elsewhere } : {}) });
   }
 
   pause(reason: string, until: number): void {

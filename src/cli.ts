@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // huddle-hub (hub 0001 decision 5): start, publish-app, adopt, status. Projects, people and access
 // are managed from the hub owner's view in the app.
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { userInfo } from "node:os";
@@ -17,11 +17,13 @@ import { HubError, HubStore } from "./store.js";
 const DEFAULT_PORT = 7420;
 
 const USAGE = `Usage:
-  huddle-hub start [--port ${DEFAULT_PORT}] [--tailscale-ip <ip> | --local-only] [--owner <name>] [--no-lead]
+  huddle-hub start [--port ${DEFAULT_PORT}] [--tailscale-ip <ip> | --local-only] [--owner <name>] [--no-lead] [--https-name <name.ts.net>]
       the first start, with nobody at the hub yet, prints an invite for the hub owner (--owner: their name)
+      phones reach the hub over HTTPS through \`tailscale serve\`; --https-name overrides the name asked of Tailscale
   huddle-hub adopt --codebase <dir> [--data <host data dir>] [--name <project name>]
       make a host that ran on its own the hub's project: its data and people are kept (stop it first)
-  huddle-hub publish-app [--from <folder>]   publish the desktop app built with \`npm run dist\` in client/
+  huddle-hub publish-app [--from <folder>] [--mobile <folder>]
+      publish the desktop app built with \`npm run dist\` and the phone app built with \`npm run build:mobile\` in client/
   huddle-hub status                          projects, people and access
 Common: --hub-data <dir> (default: a Huddle\\hub folder next to the hosts' data)`;
 
@@ -37,6 +39,8 @@ const { values, positionals } = parseArgs({
     data: { type: "string" },
     name: { type: "string" },
     from: { type: "string" },
+    mobile: { type: "string" },
+    "https-name": { type: "string" },
     "hub-data": { type: "string" },
     help: { type: "boolean", short: "h" },
   },
@@ -74,7 +78,7 @@ switch (command) {
       console.log(`Nobody is at the hub yet. Invite code for the hub owner (${name}): ${inv.code}`);
       console.log(`Single use; expires ${new Date(inv.expiresAt).toLocaleString()}. Enter this computer's address and the code in the Huddle app.`);
     }
-    const hub = new Hub({ store, dataDir: hubData, listen, hostCli, lead: !values["no-lead"], log });
+    const hub = new Hub({ store, dataDir: hubData, listen, hostCli, lead: !values["no-lead"], log, ...(values["https-name"] ? { httpsName: values["https-name"] } : {}) });
     try {
       await hub.start();
     } catch (e) {
@@ -115,6 +119,7 @@ switch (command) {
   case "publish-app": {
     const here = dirname(fileURLToPath(import.meta.url));
     const from = resolve(values.from ?? join(here, "..", "..", "client", "release"));
+    const mobile = resolve(values.mobile ?? join(here, "..", "..", "client", "out", "mobile"));
     if (!existsSync(from)) fail(`no folder ${from}: build the app first (npm run dist in client/)`);
     try {
       const r = new AppReleases(join(hubData, "app")).publish(from);
@@ -123,6 +128,17 @@ switch (command) {
     } catch (e) {
       fail((e as Error).message);
     }
+    // The phone app (hub 0002 decision 6): swapped in whole; phones load it the next time they open.
+    if (existsSync(join(mobile, "index.html"))) {
+      const target = join(hubData, "mobile");
+      rmSync(`${target}.new`, { recursive: true, force: true });
+      cpSync(mobile, `${target}.new`, { recursive: true });
+      rmSync(`${target}.old`, { recursive: true, force: true });
+      if (existsSync(target)) renameSync(target, `${target}.old`);
+      renameSync(`${target}.new`, target);
+      rmSync(`${target}.old`, { recursive: true, force: true });
+      console.log(`Published the phone app from ${mobile}: phones load it the next time they open /m/.`);
+    } else console.log(`No phone app at ${mobile} (npm run build:mobile in client/): only the desktop app was published.`);
     store.close();
     break;
   }

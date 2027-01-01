@@ -65,7 +65,52 @@ const MIGRATIONS: string[] = [
      project_id TEXT,
      text TEXT NOT NULL
    );`,
+  // Phones (hub 0002 decisions 1, 2): one PC and one phone sign-in per person; the PC tokens move here.
+  `CREATE TABLE devices (
+     id INTEGER PRIMARY KEY,
+     person_id INTEGER NOT NULL REFERENCES people(id),
+     kind TEXT NOT NULL CHECK (kind IN ('pc', 'phone')),
+     token_hash TEXT NOT NULL UNIQUE,
+     name TEXT,
+     push TEXT,
+     created_at TEXT NOT NULL,
+     last_seen TEXT,
+     UNIQUE (person_id, kind)
+   );
+   INSERT INTO devices (person_id, kind, token_hash, name, created_at, last_seen)
+     SELECT id, 'pc', token_hash, device_name, joined_at, last_seen FROM people WHERE token_hash IS NOT NULL AND removed_at IS NULL;
+   UPDATE people SET token_hash = NULL;
+   CREATE TABLE pairing_codes (
+     code_hash TEXT PRIMARY KEY,
+     person_id INTEGER NOT NULL REFERENCES people(id),
+     created_at TEXT NOT NULL,
+     expires_at TEXT NOT NULL,
+     used_at TEXT
+   );`,
 ];
+
+/** How long a phone's pairing code works (hub 0002 decision 2). */
+export const PAIRING_LIFETIME_MS = 10 * 60_000;
+
+export type DeviceKind = "pc" | "phone";
+
+export interface DeviceRow {
+  id: number;
+  personId: number;
+  kind: DeviceKind;
+  name: string | null;
+  push: { endpoint: string; keys: { p256dh: string; auth: string } } | null;
+  lastSeen: string | null;
+}
+
+const toDevice = (r: Row): DeviceRow => ({
+  id: Number(r.id),
+  personId: Number(r.person_id),
+  kind: r.kind as DeviceKind,
+  name: (r.name as string | null) ?? null,
+  push: r.push ? (JSON.parse(String(r.push)) as DeviceRow["push"]) : null,
+  lastSeen: (r.last_seen as string | null) ?? null,
+});
 
 export class HubError extends Error {
   constructor(
@@ -177,11 +222,71 @@ export class HubStore {
   }
 
   /** Who a token belongs to; a token replaced by a newer device is told apart from an unknown one. */
-  personByToken(token: string): { person: Person } | { replaced: true } | null {
+  personByToken(token: string): { person: Person; device: DeviceRow } | { replaced: true } | null {
     const h = hash(token);
-    const r = this.db.prepare("SELECT * FROM people WHERE token_hash = ? AND removed_at IS NULL").get(h) as Row | undefined;
-    if (r) return { person: toPerson(r) };
+    const d = this.db.prepare("SELECT * FROM devices WHERE token_hash = ?").get(h) as Row | undefined;
+    const r = d ? (this.db.prepare("SELECT * FROM people WHERE id = ? AND removed_at IS NULL").get(Number(d.person_id)) as Row | undefined) : undefined;
+    if (d && r) return { person: toPerson(r), device: toDevice(d) };
     return this.db.prepare("SELECT 1 FROM people WHERE replaced_token_hash = ?").get(h) ? { replaced: true } : null;
+  }
+
+  /** A person's signed-in devices: their PC and their phone (hub 0002 decision 1). */
+  devices(personId: number): DeviceRow[] {
+    return (this.db.prepare("SELECT * FROM devices WHERE person_id = ? ORDER BY kind").all(personId) as Row[]).map(toDevice);
+  }
+
+  device(personId: number, kind: DeviceKind): DeviceRow | null {
+    const r = this.db.prepare("SELECT * FROM devices WHERE person_id = ? AND kind = ?").get(personId, kind) as Row | undefined;
+    return r ? toDevice(r) : null;
+  }
+
+  /** Puts a token on the person's PC or phone sign-in, replacing the one it had. */
+  private setDevice(personId: number, kind: DeviceKind, token: string, name: string | null, now: Date): void {
+    const old = this.device(personId, kind);
+    if (old && kind === "pc") {
+      const h = this.db.prepare("SELECT token_hash FROM devices WHERE id = ?").get(old.id) as Row;
+      this.db.prepare("UPDATE people SET replaced_token_hash = ? WHERE id = ?").run(String(h.token_hash), personId);
+    }
+    this.db.prepare("DELETE FROM devices WHERE person_id = ? AND kind = ?").run(personId, kind);
+    this.db.prepare("INSERT INTO devices (person_id, kind, token_hash, name, created_at) VALUES (?, ?, ?, ?, ?)").run(personId, kind, hash(token), name, now.toISOString());
+  }
+
+  /** A pairing code for the person's phone: single use, 10 minutes (hub 0002 decision 2). */
+  createPairing(personId: number, now: Date): { code: string; expiresAt: string } {
+    if (!this.person(personId)) throw new HubError("not_found", `no person ${personId}`);
+    const code = newInviteCode();
+    const expiresAt = new Date(now.getTime() + PAIRING_LIFETIME_MS).toISOString();
+    this.db.prepare("INSERT INTO pairing_codes (code_hash, person_id, created_at, expires_at) VALUES (?, ?, ?, ?)").run(hash(normalizeCode(code)), personId, now.toISOString(), expiresAt);
+    return { code, expiresAt };
+  }
+
+  /** A phone pairs: its own sign-in, replacing the person's old phone (hub 0002 decision 2). */
+  redeemPairing(code: string, name: string, now: Date): { ok: true; person: Person; token: string; replacedPhone: boolean } | { ok: false; reason: "bad_code" | "expired_code"; message: string } {
+    return this.transaction(() => {
+      const r = this.db.prepare("SELECT * FROM pairing_codes WHERE code_hash = ?").get(hash(normalizeCode(code))) as Row | undefined;
+      if (!r || r.used_at != null) return { ok: false as const, reason: "bad_code" as const, message: "unknown or already used pairing code; make a new one in the PC app" };
+      if (String(r.expires_at) < now.toISOString()) return { ok: false as const, reason: "expired_code" as const, message: "this pairing code has expired; make a new one in the PC app" };
+      const person = this.person(Number(r.person_id));
+      if (!person) return { ok: false as const, reason: "bad_code" as const, message: "this person is no longer at the hub" };
+      const replacedPhone = !!this.device(person.id, "phone");
+      const token = newToken();
+      this.setDevice(person.id, "phone", token, name, now);
+      this.db.prepare("UPDATE pairing_codes SET used_at = ? WHERE code_hash = ?").run(now.toISOString(), String(r.code_hash));
+      return { ok: true as const, person, token, replacedPhone };
+    });
+  }
+
+  /** Signs out one device (hub 0002 decision 1); its push subscription goes with it. */
+  revokeDevice(personId: number, kind: DeviceKind): boolean {
+    return Number(this.db.prepare("DELETE FROM devices WHERE person_id = ? AND kind = ?").run(personId, kind).changes) > 0;
+  }
+
+  setPush(deviceId: number, push: DeviceRow["push"]): void {
+    this.db.prepare("UPDATE devices SET push = ? WHERE id = ?").run(push ? JSON.stringify(push) : null, deviceId);
+  }
+
+  touchDevice(deviceId: number, now: Date): void {
+    this.db.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").run(now.toISOString(), deviceId);
   }
 
   /**
@@ -210,13 +315,15 @@ export class HubStore {
       let personId: number;
       if (existing) {
         personId = Number(existing.id);
-        this.db.prepare("UPDATE people SET replaced_token_hash = token_hash, token_hash = ?, device_name = ? WHERE id = ?").run(hash(token), device, personId);
+        this.db.prepare("UPDATE people SET device_name = ? WHERE id = ?").run(device, personId);
       } else {
         const res = this.db
-          .prepare("INSERT INTO people (name, is_owner, token_hash, device_name, joined_at) VALUES (?, ?, ?, ?, ?)")
-          .run(String(inv.name), Number(inv.is_owner), hash(token), device, now.toISOString());
+          .prepare("INSERT INTO people (name, is_owner, device_name, joined_at) VALUES (?, ?, ?, ?)")
+          .run(String(inv.name), Number(inv.is_owner), device, now.toISOString());
         personId = Number(res.lastInsertRowid);
       }
+      // An invite signs in a PC (a phone pairs from the PC app instead, hub 0002 decision 3 of product 0005).
+      this.setDevice(personId, "pc", token, device, now);
       for (const g of JSON.parse(String(inv.grants)) as { projectId: string; role: ProjectRole }[]) {
         if (this.project(g.projectId)) this.setAccess(personId, g.projectId, g.role);
       }
@@ -233,7 +340,8 @@ export class HubStore {
   revoke(personId: number): void {
     const p = this.person(personId);
     if (!p) throw new HubError("not_found", `no person ${personId}`);
-    this.db.prepare("UPDATE people SET replaced_token_hash = NULL, token_hash = NULL WHERE id = ?").run(personId);
+    this.db.prepare("UPDATE people SET replaced_token_hash = NULL WHERE id = ?").run(personId);
+    this.db.prepare("DELETE FROM devices WHERE person_id = ?").run(personId);
   }
 
   remove(personId: number): void {
@@ -243,6 +351,8 @@ export class HubStore {
     this.transaction(() => {
       this.db.prepare("DELETE FROM access WHERE person_id = ?").run(personId);
       this.db.prepare("UPDATE people SET removed_at = ?, token_hash = NULL, replaced_token_hash = NULL WHERE id = ?").run(new Date().toISOString(), personId);
+      this.db.prepare("DELETE FROM devices WHERE person_id = ?").run(personId);
+      this.db.prepare("DELETE FROM pairing_codes WHERE person_id = ?").run(personId);
     });
   }
 
@@ -251,9 +361,13 @@ export class HubStore {
     const existing = this.db.prepare("SELECT * FROM people WHERE name = ? AND removed_at IS NULL").get(p.name) as Row | undefined;
     if (existing) return toPerson(existing);
     const res = this.db
-      .prepare("INSERT INTO people (name, is_owner, token_hash, joined_at, last_seen) VALUES (?, ?, ?, ?, ?)")
-      .run(p.name, p.hubOwner ? 1 : 0, p.tokenHash, now.toISOString(), p.lastSeen);
-    return this.person(Number(res.lastInsertRowid))!;
+      .prepare("INSERT INTO people (name, is_owner, joined_at, last_seen) VALUES (?, ?, ?, ?)")
+      .run(p.name, p.hubOwner ? 1 : 0, now.toISOString(), p.lastSeen);
+    const id = Number(res.lastInsertRowid);
+    if (p.tokenHash) {
+      this.db.prepare("INSERT INTO devices (person_id, kind, token_hash, created_at, last_seen) VALUES (?, 'pc', ?, ?, ?)").run(id, p.tokenHash, now.toISOString(), p.lastSeen);
+    }
+    return this.person(id)!;
   }
 
   // ---- projects -----------------------------------------------------------------

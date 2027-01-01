@@ -5,10 +5,10 @@
 // hub owner projects, people, access, usage and activity (decision 11).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join, resolve } from "node:path";
+import { extname, join, normalize, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { AppReleases } from "@huddle/host/dist/apps.js";
@@ -25,14 +25,18 @@ import {
   signPass,
   type HubClientMessage,
   type HubMessage,
+  type DeviceInfo,
   type HubView,
+  type PhonesSetup,
   type ProjectCard,
   type WithoutId,
 } from "@huddle/protocol";
 import { ProjectProcess, type ProcessOptions } from "./processes.js";
 import { forwardHttp as forwardHttpTo, forwardUpgrade as forwardUpgradeTo } from "./proxy.js";
 import { starterHuddleJson } from "./starter.js";
-import { HubError, HubStore, type Person, type Project } from "./store.js";
+import { Push, type PushPayload, type PushSender } from "./push.js";
+import { HubError, HubStore, type DeviceKind, type DeviceRow, type Person, type Project } from "./store.js";
+import { detectPhones } from "./tailscale.js";
 
 export interface HubOptions {
   store: HubStore;
@@ -58,12 +62,22 @@ export interface HubOptions {
   processFactory?: (project: Project, opts: ProcessOptions) => ProjectProcess;
   /** Whether a connection comes from the hub's own computer (tests); default: loopback or a listen address. */
   isLocal?: (remote: string, person: Person) => boolean;
+  /** Phones' HTTPS setup (tests); default: asked of Tailscale (hub 0002 decision 6). */
+  phones?: PhonesSetup;
+  /** The .ts.net name to use instead of asking Tailscale (`--https-name`). */
+  httpsName?: string;
+  /** Sends a push (tests); default: Web Push with the hub's keys (hub 0002 decision 4). */
+  pushSender?: PushSender;
+  /** The least time between two "new questions" pushes to one person (hub 0002 decision 7). */
+  questionsPushGapMs?: number;
 }
 
 interface Conn {
   ws: WebSocket;
   remote: string;
   person: Person | null;
+  /** The PC or phone sign-in it came in on (hub 0002 decision 1). */
+  device: DeviceRow | null;
   helloTimer: NodeJS.Timeout | null;
   alive: boolean;
   /** The cards last sent, to push only changes. */
@@ -88,12 +102,31 @@ export class Hub {
   private pushTimer: NodeJS.Timeout | null = null;
   private timers: NodeJS.Timeout[] = [];
   private stopping = false;
+  private phones: PhonesSetup = { url: null, ready: false, hint: null };
+  private push: Push | null = null;
+  private pushSender: PushSender | null = null;
+  /** Single-use tickets for browsers' WebSockets to a project (they can't send an Authorization header). */
+  private readonly tickets = new Map<string, { personId: number; kind: DeviceKind; exp: number }>();
+  /** Per person: when they last got a "new questions" push, and the counts it was about. */
+  private readonly questionPushes = new Map<number, number>();
+  private readonly lastWaiting = new Map<string, number>();
 
   constructor(private readonly opts: HubOptions) {
     this.store = opts.store;
     this.log = opts.log ?? silentLogger;
     this.now = opts.now ?? (() => new Date());
     this.apps = new AppReleases(join(opts.dataDir, "app"), opts.appWatchMs ? { watchMs: opts.appWatchMs } : {});
+    if (opts.phones) this.phones = opts.phones;
+    if (opts.pushSender) this.pushSender = opts.pushSender;
+    else {
+      this.push = new Push(opts.dataDir, () => this.phones.url ?? "https://huddle.invalid", this.log);
+      this.pushSender = this.push.send;
+    }
+  }
+
+  /** The hub's Web Push public key for phones (hub 0002 decision 4). */
+  get pushKey(): string | null {
+    return this.push?.publicKey ?? (this.opts.pushSender ? "test-key" : null);
   }
 
   // ---- lifecycle --------------------------------------------------------------
@@ -120,6 +153,20 @@ export class Hub {
       this.log("info", `desktop app ${version} published`);
       for (const c of this.online.values()) this.send(c, { type: "app.available", version });
     });
+    // Phones: the HTTPS address and whether Tailscale forwards it (hub 0002 decision 6).
+    if (!this.opts.phones) {
+      const port = bound.find((b) => isLoopback(b.host))?.port ?? bound[0]?.port ?? 7420;
+      const check = async () => {
+        const before = JSON.stringify(this.phones);
+        this.phones = await detectPhones(port, this.opts.httpsName);
+        if (JSON.stringify(this.phones) !== before) {
+          this.log("info", this.phones.ready ? `phones: ready at ${this.phones.url}` : `phones: not ready (${this.phones.hint})`);
+          this.schedulePush();
+        }
+      };
+      void check();
+      this.timers.push(setInterval(() => void check(), 5 * 60_000));
+    }
     // Always-on projects start with the hub (product 0004 decision 5).
     for (const proc of this.processes.values()) if (proc.project.alwaysOn) this.wake(proc, true);
     return bound;
@@ -171,6 +218,14 @@ export class Hub {
     });
     proc.on("usage", (u) => this.store.addUsage(project.id, u, this.now()));
     proc.on("limit", (reason, until) => this.pauseAll(project.id, reason, until));
+    proc.on("notify", (m) => {
+      for (const hubId of m.hubIds) {
+        // PC work always; approvals and planning only when they aren't connected anywhere (hub 0002 decision 7).
+        if (m.kind !== "pc" && this.online.has(hubId)) continue;
+        void this.pushTo(hubId, { title: project.name, body: m.text, kind: m.kind, projectId: project.id, ...(m.topicId ? { topicId: m.topicId } : {}) });
+      }
+    });
+    proc.on("changed", () => this.questionsPush(project, proc));
     proc.on("log", (level, text) => this.log(level, text));
     this.processes.set(project.id, proc);
     return proc;
@@ -213,6 +268,10 @@ export class Hub {
 
   /** A person from a Bearer or Basic (password = token) header. */
   private personOf(req: IncomingMessage): Person | null {
+    return this.tokenOf(req)?.person ?? null;
+  }
+
+  private tokenOf(req: IncomingMessage): { person: Person; device: DeviceRow } | null {
     const h = req.headers.authorization;
     if (!h) return null;
     let token: string | null = null;
@@ -225,7 +284,7 @@ export class Hub {
     }
     if (!token) return null;
     const found = this.store.personByToken(token);
-    return found && "person" in found ? found.person : null;
+    return found && "person" in found ? found : null;
   }
 
   private isLocal(remote: string, person: Person): boolean {
@@ -233,10 +292,34 @@ export class Hub {
     return isLoopback(remote) || this.addresses.some((a) => sameAddress(a, remote));
   }
 
-  private passFor(person: Person, project: Project, remote: string): string | null {
+  private passFor(person: Person, project: Project, remote: string, kind: DeviceKind = "pc"): string | null {
     const role = this.store.roleOn(person.id, project.id);
     if (!role) return null;
-    return signPass({ hubId: person.id, name: person.name, role, exp: Date.now() + PASS_LIFETIME_MS, ...(this.isLocal(remote, person) ? { local: true } : {}) }, this.key);
+    // A phone is never "on the hub's computer", even though tailscale serve forwards it from localhost.
+    const local = kind === "pc" && this.isLocal(remote, person);
+    return signPass({ hubId: person.id, name: person.name, role, exp: Date.now() + PASS_LIFETIME_MS, ...(local ? { local: true } : {}), device: kind }, this.key);
+  }
+
+  /** A single-use ticket for a browser's WebSocket to a project (60 s). */
+  private ticketFor(person: Person, kind: DeviceKind): string {
+    const now = Date.now();
+    for (const [t, v] of this.tickets) if (v.exp < now) this.tickets.delete(t);
+    const t = randomBytes(18).toString("base64url");
+    this.tickets.set(t, { personId: person.id, kind, exp: now + PASS_LIFETIME_MS });
+    return t;
+  }
+
+  /** Who a forwarded request is: an Authorization header, or a browser's ticket in the URL. */
+  private requester(req: IncomingMessage): { person: Person; kind: DeviceKind } | null {
+    const ticket = new URL(req.url ?? "/", "http://hub").searchParams.get("ticket");
+    if (ticket) {
+      const t = this.tickets.get(ticket);
+      this.tickets.delete(ticket);
+      const person = t && t.exp >= Date.now() ? this.store.person(t.personId) : null;
+      return person && t ? { person, kind: t.kind } : null;
+    }
+    const found = this.tokenOf(req);
+    return found ? { person: found.person, kind: found.device.kind } : null;
   }
 
   /** /p/<id>/<rest>, if the URL is one. */
@@ -257,13 +340,15 @@ export class Hub {
       return found && "person" in found ? ({ id: found.person.id, name: found.person.name } as unknown as Developer) : null;
     };
     if (this.apps.serve(req, res, authenticate, "Huddle")) return;
+    if (this.serveMobile(req, res)) return;
     const route = this.projectRoute(req.url);
     if (route && route.rest.startsWith("/git/")) {
       const deny = (code: number, text: string): void => void
         res.writeHead(code, { "Content-Type": "text/plain", ...(code === 401 ? { "WWW-Authenticate": 'Basic realm="Huddle"' } : {}) }).end(text + "\n");
-      const person = this.personOf(req);
-      if (!person) return deny(401, "a valid Huddle token is needed");
-      const pass = this.passFor(person, route.project, remote);
+      const who = this.tokenOf(req);
+      if (!who) return deny(401, "a valid Huddle token is needed");
+      const person = who.person;
+      const pass = this.passFor(person, route.project, remote, who.device.kind);
       if (!pass) return deny(403, `no access to ${route.project.name}`);
       this.wake(route.proc).then(
         () => forwardHttpTo(req, res, route.proc.port!, route.rest, pass),
@@ -282,9 +367,9 @@ export class Hub {
     if (path === "/ws") return this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, remote));
     const route = this.projectRoute(req.url);
     if (!route || new URL(route.rest, "http://hub").pathname !== "/ws") return void socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
-    const person = this.personOf(req);
-    if (!person) return void socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
-    const pass = this.passFor(person, route.project, remote);
+    const who = this.requester(req);
+    if (!who) return void socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    const pass = this.passFor(who.person, route.project, remote, who.kind);
     if (!pass) return void socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     this.wake(route.proc).then(
       () => forwardUpgradeTo(req, socket, head, route.proc.port!, "/ws", pass),
@@ -295,7 +380,7 @@ export class Hub {
   // ---- the app's hub connection -------------------------------------------------
 
   private accept(ws: WebSocket, remote: string): void {
-    const conn: Conn = { ws, remote, person: null, helloTimer: null, alive: true, lastCards: "" };
+    const conn: Conn = { ws, remote, person: null, device: null, helloTimer: null, alive: true, lastCards: "" };
     this.conns.add(conn);
     conn.helloTimer = setTimeout(() => this.refuse(conn, "timeout", "no hello received in time"), this.opts.helloTimeoutMs ?? 10_000);
     ws.on("pong", () => (conn.alive = true));
@@ -334,8 +419,15 @@ export class Hub {
     this.send(conn, { type: "error", ...(replyTo ? { replyTo } : {}), code, message });
   }
 
-  private refuse(conn: Conn, reason: Extract<HubMessage, { type: "refused" }>["reason"], message: string, replyTo?: string, update?: "client" | "host"): void {
-    this.send(conn, { type: "refused", ...(replyTo ? { replyTo } : {}), reason, message, hostVersion: PROTOCOL_VERSION, ...(update ? { update } : {}) });
+  private refuse(
+    conn: Conn,
+    reason: Extract<HubMessage, { type: "refused" }>["reason"],
+    message: string,
+    replyTo?: string,
+    update?: "client" | "host",
+    elsewhere?: DeviceKind,
+  ): void {
+    this.send(conn, { type: "refused", ...(replyTo ? { replyTo } : {}), reason, message, hostVersion: PROTOCOL_VERSION, ...(update ? { update } : {}), ...(elsewhere ? { elsewhere } : {}) });
     if (conn.person && this.online.get(conn.person.id) === conn) this.online.delete(conn.person.id);
     conn.person = null;
     conn.ws.close(4000, reason);
@@ -353,6 +445,7 @@ export class Hub {
     if (!conn.person) {
       if (m.type === "hello") return this.hello(conn, m);
       if (m.type === "join") return this.join(conn, m);
+      if (m.type === "pair") return this.pair(conn, m);
       return this.error(conn, m.id, "not_allowed", "say hello first");
     }
     try {
@@ -380,7 +473,28 @@ export class Hub {
     const found = this.store.personByToken(m.token);
     if (!found) return this.refuse(conn, "bad_token", "unknown token; join again with an invite code", m.id);
     if ("replaced" in found) return this.refuse(conn, "replaced", "you have joined from another device; this one is signed out", m.id);
+    conn.device = found.device;
     this.signIn(conn, found.person, m.id);
+  }
+
+  /** A phone's first sign-in with the code from the person's PC app (hub 0002 decision 2). */
+  private pair(conn: Conn, m: Extract<HubClientMessage, { type: "pair" }>): void {
+    if (!this.versionCheck(conn, m)) return;
+    const cutoff = Date.now() - 10 * 60_000;
+    const recent = (this.failedJoins.get(conn.remote) ?? []).filter((t) => t > cutoff);
+    this.failedJoins.set(conn.remote, recent);
+    if (recent.length >= (this.opts.maxFailedJoins ?? 5)) return this.refuse(conn, "too_many_attempts", "too many wrong codes; wait a few minutes", m.id);
+    const r = this.store.redeemPairing(m.code, m.client.name, this.now());
+    if (!r.ok) {
+      recent.push(Date.now());
+      return this.refuse(conn, r.reason, r.message, m.id);
+    }
+    this.log("info", `${r.person.name} paired a phone`);
+    this.store.log("device", `${r.person.name} paired a phone${r.replacedPhone ? " (replacing the old one)" : ""}`, { personId: r.person.id });
+    const old = this.online.get(r.person.id);
+    if (old && old.device?.kind === "phone") this.refuse(old, "replaced", "you paired another phone; this one is signed out");
+    conn.device = this.store.device(r.person.id, "phone");
+    this.signIn(conn, r.person, m.id, r.token);
   }
 
   private join(conn: Conn, m: Extract<HubClientMessage, { type: "join" }>): void {
@@ -402,6 +516,7 @@ export class Hub {
       // Their old device's connections to projects end too (one device per person, decision 7).
       for (const p of this.processes.values()) p.disconnect(r.person.id, "replaced");
     }
+    conn.device = this.store.device(r.person.id, "pc");
     this.signIn(conn, r.person, m.id, r.token);
   }
 
@@ -409,10 +524,20 @@ export class Hub {
     if (conn.helloTimer) clearTimeout(conn.helloTimer);
     conn.helloTimer = null;
     const previous = this.online.get(person.id);
+    const kind = conn.device?.kind ?? "pc";
     if (previous && previous !== conn) {
       this.online.delete(person.id);
-      this.refuse(previous, "duplicate", "you connected again from another window or computer with the same sign-in; this one is closed");
+      if (previous.device?.kind !== kind) {
+        // One connection at a time: the other device waits for "Use here" (hub 0002 decision 5).
+        const where = kind === "phone" ? "your phone" : "your PC";
+        this.refuse(previous, "duplicate", `in use on ${where}`, undefined, undefined, kind);
+        for (const p of this.processes.values()) p.disconnect(person.id, `in use on ${where}`, kind);
+      } else {
+        this.refuse(previous, "duplicate", "you connected again from another window or computer with the same sign-in; this one is closed");
+      }
     }
+    if (conn.device) this.store.touchDevice(conn.device.id, this.now());
+    queueMicrotask(() => this.devicesChanged(person.id));
     conn.person = person;
     this.online.set(person.id, conn);
     this.store.touch(person.id, this.now());
@@ -420,7 +545,7 @@ export class Hub {
     if (!token) this.store.log("signin", `${person.name} signed in`, { personId: person.id });
     const cards = this.cards(person);
     conn.lastCards = JSON.stringify(cards);
-    const local = this.isLocal(conn.remote, person) ? Object.fromEntries(this.store.projectsOf(person.id).map(({ project }) => [project.id, project.root])) : undefined;
+    const local = kind === "pc" && this.isLocal(conn.remote, person) ? Object.fromEntries(this.store.projectsOf(person.id).map(({ project }) => [project.id, project.root])) : undefined;
     const latest = this.apps.latest();
     this.send(conn, {
       type: "hub.welcome",
@@ -430,6 +555,10 @@ export class Hub {
       projects: cards,
       ...(latest ? { app: { version: latest.version } } : {}),
       ...(local ? { local } : {}),
+      device: kind,
+      devices: this.devicesOf(person.id),
+      ...(this.pushKey ? { push: { publicKey: this.pushKey } } : {}),
+      phones: this.phones,
     });
     if (person.hubOwner) this.send(conn, { type: "hub.view", view: this.view() });
     this.schedulePush();
@@ -461,11 +590,95 @@ export class Hub {
           waitingFor: p.waitingFor,
         };
       }),
-      people: this.store.people().map((p) => ({ id: p.id, name: p.name, hubOwner: p.hubOwner, device: p.device, lastSeen: p.lastSeen, online: this.online.has(p.id) })),
+      people: this.store.people().map((p) => ({
+        id: p.id,
+        name: p.name,
+        hubOwner: p.hubOwner,
+        device: p.device,
+        lastSeen: p.lastSeen,
+        online: this.online.has(p.id),
+        devices: this.devicesOf(p.id),
+      })),
       access: this.store.access(),
       usage: this.store.usage(30, this.now()),
       paused: this.paused,
+      phones: this.phones,
     };
+  }
+
+  private devicesOf(personId: number): DeviceInfo[] {
+    const on = this.online.get(personId)?.device?.kind;
+    return this.store.devices(personId).map((d) => ({ kind: d.kind, name: d.name, lastSeen: d.lastSeen, online: on === d.kind }));
+  }
+
+  /** Tells the person's connected app that their devices changed. */
+  private devicesChanged(personId: number): void {
+    const c = this.online.get(personId);
+    if (c) this.send(c, { type: "hub.devices", devices: this.devicesOf(personId) });
+  }
+
+  // ---- phone notifications (hub 0002 decision 7) -------------------------------
+
+  private async pushTo(personId: number, payload: PushPayload): Promise<void> {
+    const phone = this.store.device(personId, "phone");
+    if (!phone?.push || !this.pushSender) return;
+    const r = await this.pushSender(phone.push, payload).catch(() => "failed" as const);
+    if (r === "gone") this.store.setPush(phone.id, null);
+    if (r !== "sent") this.log("info", `push to ${personId}: ${r}`);
+  }
+
+  /** "New questions" when someone's waiting count grows while they're connected nowhere; at most one per gap. */
+  private questionsPush(project: Project, proc: ProjectProcess): void {
+    for (const [personId, n] of proc.waiting) {
+      const key = `${project.id}:${personId}`;
+      const before = this.lastWaiting.get(key) ?? 0;
+      this.lastWaiting.set(key, n);
+      if (n <= before || this.online.has(personId)) continue;
+      const last = this.questionPushes.get(personId) ?? 0;
+      if (Date.now() - last < (this.opts.questionsPushGapMs ?? 10 * 60_000)) continue;
+      this.questionPushes.set(personId, Date.now());
+      void this.pushTo(personId, { title: project.name, body: `${n} question${n === 1 ? "" : "s"} wait${n === 1 ? "s" : ""} for you`, kind: "questions", projectId: project.id });
+    }
+  }
+
+  // ---- the phone app at /m/ (hub 0002 decision 6) -------------------------------
+
+  private serveMobile(req: IncomingMessage, res: ServerResponse): boolean {
+    const url = new URL(req.url ?? "/", "http://hub");
+    if (url.pathname === "/m") {
+      res.writeHead(301, { location: "/m/" }).end();
+      return true;
+    }
+    if (!url.pathname.startsWith("/m/") || (req.method !== "GET" && req.method !== "HEAD")) return false;
+    const root = join(this.opts.dataDir, "mobile");
+    let rel = normalize(decodeURIComponent(url.pathname.slice(3)) || "index.html");
+    if (rel.startsWith("..") || resolve(root, rel).indexOf(resolve(root)) !== 0) {
+      res.writeHead(404).end();
+      return true;
+    }
+    let file = join(root, rel);
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      // An app route: the page handles it.
+      if (extname(rel) && rel !== "index.html") {
+        res.writeHead(404).end();
+        return true;
+      }
+      rel = "index.html";
+      file = join(root, rel);
+      if (!existsSync(file)) {
+        res.writeHead(503, { "content-type": "text/plain; charset=utf-8" }).end("The phone app isn't published on this hub yet (huddle-hub publish-app).");
+        return true;
+      }
+    }
+    const fresh = rel === "index.html" || rel === "sw.js" || rel === "manifest.webmanifest";
+    res.writeHead(200, {
+      "content-type": MIME[extname(rel).toLowerCase()] ?? "application/octet-stream",
+      "cache-control": fresh ? "no-cache" : "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      ...(rel === "sw.js" ? { "service-worker-allowed": "/m/" } : {}),
+    });
+    res.end(req.method === "HEAD" ? undefined : readFileSync(file));
+    return true;
   }
 
   /** Pushes changed cards to everyone and the view to hub owners, a moment after changes settle. */
@@ -495,10 +708,47 @@ export class Hub {
       if (!project || !this.store.roleOn(person.id, project.id)) throw new HubError("not_found", `no project ${m.projectId}`);
       const proc = this.processFor(project);
       this.wake(proc).then(
-        () => this.send(conn, { type: "hub.ready", replyTo: m.id, projectId: project.id, path: `/p/${project.id}/ws`, git: `/p/${project.id}/git/root` }),
+        () =>
+          this.send(conn, {
+            type: "hub.ready",
+            replyTo: m.id,
+            projectId: project.id,
+            path: `/p/${project.id}/ws`,
+            git: `/p/${project.id}/git/root`,
+            ticket: this.ticketFor(person, conn.device?.kind ?? "pc"),
+          }),
         (e: Error) => this.error(conn, m.id, "unavailable", e.message.slice(0, 500)),
       );
       return;
+    }
+    // Phones: anyone, for their own devices (hub 0002).
+    if (m.type === "hub.pair.create") {
+      if (conn.device?.kind === "phone") throw new HubError("not_allowed", "add a phone from your PC app");
+      const pairing = this.store.createPairing(person.id, this.now());
+      const url = this.phones.url ? `${this.phones.url.replace(/\/$/, "")}/m/#pair=${encodeURIComponent(pairing.code)}` : null;
+      return this.send(conn, { type: "hub.pair", replyTo: m.id, code: pairing.code, url, expiresAt: pairing.expiresAt });
+    }
+    if (m.type === "hub.push.subscribe") {
+      if (conn.device?.kind !== "phone" || !conn.device) throw new HubError("not_allowed", "only a phone gets notifications");
+      this.store.setPush(conn.device.id, m.subscription);
+      conn.device = this.store.device(person.id, "phone");
+      return this.send(conn, { type: "ok", replyTo: m.id });
+    }
+    if (m.type === "hub.device.revoke") {
+      const targetId = m.personId ?? person.id;
+      if (targetId !== person.id && !person.hubOwner) throw new HubError("not_allowed", "only the hub owner can sign out someone else's device");
+      const target = this.store.person(targetId);
+      if (!target) throw new HubError("not_found", `no person ${targetId}`);
+      if (!this.store.revokeDevice(target.id, m.kind)) throw new HubError("not_found", `${target.name} has no ${m.kind === "phone" ? "phone" : "PC"} signed in`);
+      this.store.log("device", `${target.name}'s ${m.kind === "phone" ? "phone" : "PC"} signed out by ${person.name}`, { personId: target.id });
+      const c = this.online.get(target.id);
+      if (c && c !== conn && c.device?.kind === m.kind) {
+        this.refuse(c, "revoked", `this ${m.kind === "phone" ? "phone" : "PC"} was signed out`);
+        for (const p of this.processes.values()) p.disconnect(target.id, "revoked");
+      }
+      this.send(conn, { type: "ok", replyTo: m.id });
+      this.devicesChanged(target.id);
+      return this.schedulePush();
     }
     // Everything else is the hub owner's (decision 11).
     if (!person.hubOwner) throw new HubError("not_allowed", "only the hub owner can do that");
@@ -618,6 +868,19 @@ export class Hub {
     return p;
   }
 }
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".map": "application/json",
+};
 
 /** A project's root: an existing folder, a git repository, with a remote the lead can push to (decision 19). */
 function checkRoot(root: string): void {

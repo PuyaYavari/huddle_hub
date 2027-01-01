@@ -99,4 +99,29 @@ describe("HubStore", () => {
       { kind: "join", person: "Puya", projectId: null },
     ]);
   });
+  it("pairs one phone per person next to the PC, with codes that expire and work once (hub 0002)", () => {
+    const { s } = withProject();
+    const inv = s.createInvite({ name: "Adrian" }, now);
+    const r = s.redeemInvite(inv.code, "laptop", now);
+    if (!r.ok) throw new Error(r.message);
+    const late = s.createPairing(r.person.id, now);
+    expect(s.redeemPairing(late.code, "Pixel", new Date(now.getTime() + 11 * 60_000))).toMatchObject({ ok: false, reason: "expired_code" });
+    const code = s.createPairing(r.person.id, now).code;
+    const a = s.redeemPairing(code, "Pixel", now);
+    expect(a).toMatchObject({ ok: true, replacedPhone: false });
+    expect(s.redeemPairing(code, "Pixel", now)).toMatchObject({ ok: false, reason: "bad_code" });
+    if (!a.ok) throw new Error();
+    expect(s.personByToken(a.token)).toMatchObject({ device: { kind: "phone", name: "Pixel" } });
+    expect(s.personByToken(r.token)).toMatchObject({ device: { kind: "pc" } });
+    // A second phone replaces the first; the PC stays.
+    const b = s.redeemPairing(s.createPairing(r.person.id, now).code, "Galaxy", now);
+    expect(b).toMatchObject({ ok: true, replacedPhone: true });
+    expect(s.personByToken(a.token)).toBeNull();
+    expect(s.devices(r.person.id).map((d) => [d.kind, d.name])).toEqual([
+      ["pc", "laptop"],
+      ["phone", "Galaxy"],
+    ]);
+    expect(s.revokeDevice(r.person.id, "phone")).toBe(true);
+    expect(s.personByToken(r.token)).toMatchObject({ device: { kind: "pc" } });
+  });
 });
