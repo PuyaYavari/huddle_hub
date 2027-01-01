@@ -70,3 +70,4 @@ Adopting a host (decision 6) fills `people` and `access` from its developers and
 | Commit | Date | Release | What |
 |---|---|---|---|
 | [6cfb317](https://github.com/PuyaYavari/huddle_hub/commit/6cfb31786ea6f2bb0b156a952667a8072a24e93b) | 2027-01-01 | | The hub: store, host processes, proxy, sign-in, owner requests, adopt, CLI; 24 tests |
+| [0c0bed9](https://github.com/PuyaYavari/huddle_hub/commit/0c0bed958b976cbbccef94ee8f01f14a88fdf6d2) | 2027-01-01 | | Test hooks and InProcessProject for the app's tests |
