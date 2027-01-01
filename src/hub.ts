@@ -5,7 +5,7 @@
 // hub owner projects, people, access, usage and activity (decision 11).
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, join, normalize, resolve } from "node:path";
@@ -891,6 +891,14 @@ const MIME: Record<string, string> = {
 };
 
 /** A project's root: an existing folder, a git repository, with a remote the lead can push to (decision 19). */
+function realPath(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
 function checkRoot(root: string): void {
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new HubError("not_found", `no folder ${root}`);
   const git = (...args: string[]) => {
@@ -902,7 +910,8 @@ function checkRoot(root: string): void {
   };
   const top = git("rev-parse", "--show-toplevel");
   if (top === null) throw new HubError("bad_message", `${root} isn't a git repository`);
-  if (resolve(top).toLowerCase() !== root.toLowerCase()) throw new HubError("bad_message", `${root} is inside the repository ${top}; add its root instead`);
+  // Both through realpath: a short (8.3) Windows name or a link must still match git's long path.
+  if (realPath(top).toLowerCase() !== realPath(root).toLowerCase()) throw new HubError("bad_message", `${root} is inside the repository ${top}; add its root instead`);
   if (!git("remote")) throw new HubError("bad_message", `${root} has no git remote for the lead to push to`);
 }
 
