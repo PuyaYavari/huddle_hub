@@ -11,7 +11,8 @@ TypeScript (ESM, strict) on Node 24 or newer (`node:sqlite`), `ws`, `zod` 4, Vit
 ## Code structure
 - `src/cli.ts`: `huddle-hub start | adopt | publish-app | status`.
 - `src/hub.ts`: `Hub`, the HTTP/WebSocket server on 7420: `/ws` (the app's hub connection: hello/join, `hub.*` requests, pushes), `/p/<id>/ws` and `/p/<id>/git/root` (checked, then forwarded with the pass), `/download` and `/app/` (the host's `AppReleases`); idle stops, the shared usage pause.
-- `src/processes.ts`: `ProjectProcess`, one forked host per project and its IPC (`HubToHost` / `HostToHub` in the protocol).
+- `src/processes.ts`: `ProjectProcess`, one forked host per project and its IPC (`HubToHost` / `HostToHub` in the protocol); `launch`, `handle`, `exited` and `send` are protected so a subclass can replace the child process.
+- `src/inprocess.ts`: `InProcessProject`, for tests only (the app's service and e2e tests): runs a project's `Host` in the test's own process instead of forking. `HubOptions.processFactory` and `isLocal` let tests plug it in and say who counts as on the hub's computer.
 - `src/proxy.ts`: the reverse proxy. `src/store.ts`: `HubStore`. `src/adopt.ts`: adopting a host. `src/starter.ts`: starter huddle.json.
 - `test/`: `store.test.ts`, `hub.test.ts` (real host processes, no lead), `wsclient.ts` (a scripted WebSocket client).
 

@@ -51,7 +51,7 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
 
   constructor(
     public project: Project,
-    private readonly opts: ProcessOptions,
+    protected readonly opts: ProcessOptions,
   ) {
     super();
   }
@@ -67,12 +67,13 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
     const p = new Promise<void>((resolve, reject) => this.readyWaiters.push({ resolve, reject }));
     if (this.state === "asleep" || this.state === "failed") {
       if (byOwner) this.crashes = [];
-      this.spawn();
+      this.launch();
     }
     return p;
   }
 
-  private spawn(): void {
+  /** Starts the host; the e2e tests put an in-process host here instead of a process. */
+  protected launch(): void {
     const { project } = this;
     mkdirSync(project.dataDir, { recursive: true });
     this.state = "starting";
@@ -106,7 +107,7 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
     this.send({ type: "init", key: this.opts.key.toString("base64"), projectId: project.id, settings: project.settings });
   }
 
-  private handle(m: HostToHub): void {
+  protected handle(m: HostToHub): void {
     switch (m.type) {
       case "ready":
         this.state = "running";
@@ -136,7 +137,7 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
     this.emit("changed");
   }
 
-  private exited(code: number | null, stderr: string): void {
+  protected exited(code: number | null, stderr: string): void {
     const wasStopping = this.state === "stopping";
     this.port = null;
     this.startedAt = null;
@@ -157,7 +158,7 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
     this.emit("log", "warn", `${this.project.name} ${why}`);
     if (this.crashes.length <= RESTARTS && !wasStopping) {
       this.state = "asleep";
-      this.spawn();
+      this.launch();
       return;
     }
     this.state = wasStopping ? "asleep" : "failed";
@@ -224,7 +225,7 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
     writeFileSync(file, JSON.stringify({ events: [...(saved.events ?? []), text], low: saved.low ?? [] }));
   }
 
-  private send(m: HubToHost): void {
+  protected send(m: HubToHost): void {
     if (this.child?.connected) this.child.send(m);
   }
 }

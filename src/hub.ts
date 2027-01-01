@@ -29,7 +29,7 @@ import {
   type ProjectCard,
   type WithoutId,
 } from "@huddle/protocol";
-import { ProjectProcess } from "./processes.js";
+import { ProjectProcess, type ProcessOptions } from "./processes.js";
 import { forwardHttp as forwardHttpTo, forwardUpgrade as forwardUpgradeTo } from "./proxy.js";
 import { starterHuddleJson } from "./starter.js";
 import { HubError, HubStore, type Person, type Project } from "./store.js";
@@ -54,6 +54,10 @@ export interface HubOptions {
   /** Environment for the host processes (tests). */
   hostEnv?: NodeJS.ProcessEnv;
   appWatchMs?: number;
+  /** Makes a project's process (tests: an in-process host). */
+  processFactory?: (project: Project, opts: ProcessOptions) => ProjectProcess;
+  /** Whether a connection comes from the hub's own computer (tests); default: loopback or a listen address. */
+  isLocal?: (remote: string, person: Person) => boolean;
 }
 
 interface Conn {
@@ -151,13 +155,8 @@ export class Hub {
       proc.project = project;
       return proc;
     }
-    proc = new ProjectProcess(project, {
-      hostCli: this.opts.hostCli,
-      key: this.key,
-      lead: this.opts.lead,
-      env: this.opts.hostEnv,
-      readyTimeoutMs: this.opts.readyTimeoutMs,
-    });
+    const popts: ProcessOptions = { hostCli: this.opts.hostCli, key: this.key, lead: this.opts.lead, env: this.opts.hostEnv, readyTimeoutMs: this.opts.readyTimeoutMs };
+    proc = this.opts.processFactory ? this.opts.processFactory(project, popts) : new ProjectProcess(project, popts);
     let lastState = proc.state;
     proc.on("changed", () => {
       if (proc.state !== lastState) {
@@ -229,14 +228,15 @@ export class Hub {
     return found && "person" in found ? found.person : null;
   }
 
-  private isLocal(remote: string): boolean {
+  private isLocal(remote: string, person: Person): boolean {
+    if (this.opts.isLocal) return this.opts.isLocal(remote, person);
     return isLoopback(remote) || this.addresses.some((a) => sameAddress(a, remote));
   }
 
   private passFor(person: Person, project: Project, remote: string): string | null {
     const role = this.store.roleOn(person.id, project.id);
     if (!role) return null;
-    return signPass({ hubId: person.id, name: person.name, role, exp: Date.now() + PASS_LIFETIME_MS, ...(this.isLocal(remote) ? { local: true } : {}) }, this.key);
+    return signPass({ hubId: person.id, name: person.name, role, exp: Date.now() + PASS_LIFETIME_MS, ...(this.isLocal(remote, person) ? { local: true } : {}) }, this.key);
   }
 
   /** /p/<id>/<rest>, if the URL is one. */
@@ -420,7 +420,7 @@ export class Hub {
     if (!token) this.store.log("signin", `${person.name} signed in`, { personId: person.id });
     const cards = this.cards(person);
     conn.lastCards = JSON.stringify(cards);
-    const local = this.isLocal(conn.remote) ? Object.fromEntries(this.store.projectsOf(person.id).map(({ project }) => [project.id, project.root])) : undefined;
+    const local = this.isLocal(conn.remote, person) ? Object.fromEntries(this.store.projectsOf(person.id).map(({ project }) => [project.id, project.root])) : undefined;
     const latest = this.apps.latest();
     this.send(conn, {
       type: "hub.welcome",

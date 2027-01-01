@@ -64,6 +64,8 @@ Adopting a host (decision 6) fills `people` and `access` from its developers and
 - **Badges count questions only** so far (the host reports waiting questions per person); waiting commands aren't counted yet.
 - **Adopting a second host whose person already exists at the hub** (same name) keeps that person's hub token: one device per person (decision 7).
 
+- **Test hooks for the app's tests** (added with client 0006): `HubOptions.processFactory` and `isLocal`, and `src/inprocess.ts` (`InProcessProject`, a host in the test's own process). Not used by `huddle-hub start`.
+
 ## Commits
 | Commit | Date | Release | What |
 |---|---|---|---|
