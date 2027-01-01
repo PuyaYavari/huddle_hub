@@ -66,6 +66,8 @@ Adopting a host (decision 6) fills `people` and `access` from its developers and
 
 - **Test hooks for the app's tests** (added with client 0006): `HubOptions.processFactory` and `isLocal`, and `src/inprocess.ts` (`InProcessProject`, a host in the test's own process). Not used by `huddle-hub start`.
 
+**Fix after the first new project (2027-01-01, DietBot):** the starter guessed `python -m pytest` with Python >=3.10 for a uv project needing 3.13, so the command failed. For Python it now uses the project's runner when locked (`uv run --frozen pytest` with uv.lock, `poetry run pytest` with poetry.lock), takes the version from pyproject's `requires-python`, and leaves out the python requirement under uv (uv fetches Python itself). Tests: `test/starter.test.ts`.
+
 ## Commits
 | Commit | Date | Release | What |
 |---|---|---|---|

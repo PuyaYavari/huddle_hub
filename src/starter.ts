@@ -14,6 +14,16 @@ function places(root: string): string[] {
   return ["", ...subs];
 }
 
+/** pyproject's requires-python (e.g. ">=3.13"), when it's a plain lower bound the app can check. */
+function pythonVersion(dir: string): string | null {
+  try {
+    const m = /^\s*requires-python\s*=\s*["']\s*(>=\s*[\d.]+)\s*["']/m.exec(readFileSync(join(dir, "pyproject.toml"), "utf8"));
+    return m ? m[1]!.replace(/\s+/g, "") : null;
+  } catch {
+    return null;
+  }
+}
+
 export function starterHuddleJson(root: string): string {
   const commands: Record<string, Command> = {};
   const requires: Record<string, string> = {};
@@ -44,8 +54,11 @@ export function starterHuddleJson(root: string): string {
       commands[`${prefix}build`] = { run: "flutter build apk", ...cwd };
     }
     if (existsSync(join(dir, "pyproject.toml")) || existsSync(join(dir, "requirements.txt"))) {
-      commands[`${prefix}test`] ??= { run: "python -m pytest", ...cwd };
-      requires.python = ">=3.10";
+      // The project's own runner when it has one: its lock file says which (uv fetches the right Python
+      // itself, so no python requirement then); else plain python with the version pyproject asks for.
+      const runner = existsSync(join(dir, "uv.lock")) ? "uv run --frozen " : existsSync(join(dir, "poetry.lock")) ? "poetry run " : "";
+      commands[`${prefix}test`] ??= { run: runner ? `${runner}pytest` : "python -m pytest", ...cwd };
+      if (!runner.startsWith("uv")) requires.python = pythonVersion(dir) ?? ">=3.10";
     }
     if (readdirSync(dir).some((f) => f.endsWith(".csproj") || f.endsWith(".sln"))) {
       commands[`${prefix}build`] ??= { run: "dotnet build", ...cwd };
