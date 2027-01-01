@@ -22,17 +22,30 @@ The hub itself: one process (`huddle-hub start`, in a console window) that holds
 ## Decisions
 | # | Decision | Why |
 |---|---|---|
+| 1 | **Hub ↔ host control goes over Node's IPC channel of the child process** (`fork`): state, who is connected, waiting counts, usage and the usage limit, "lead idle", settings, pause, disconnect someone, stop. No extra port or auth (only the parent can use it); it closes by itself when either side dies; messages checked with zod. Dropped: a local WebSocket the host opens to the hub | Recommended and chosen (2027-01-01); shared with host 0007 |
+| 2 | **The pass is a header on the forwarded request:** `X-Huddle-Pass: <person id, name, role, expiry>.<HMAC-SHA256>`, the key a random secret the hub gives each host at start over IPC (never on the host's disk), valid 60 s, only to open the connection; the host ignores the header from anything but the hub's forward (it listens only on 127.0.0.1 and the hub strips a client-sent one). Works for WebSocket, git and files alike. Dropped: a first WebSocket message (WebSocket only) | Recommended and chosen (2027-01-01); shared with host 0007 |
+| 3 | **Forwarding is a small reverse proxy in the hub for `/p/<project>/…`:** HTTP (git smart HTTP, files) piped with Node's `http`, WebSockets by piping the upgraded socket; the hub checks access and adds the pass first. No dependency. Dropped: the http-proxy library | Recommended and chosen (2027-01-01) |
+| 4 | **The host keeps its developer rows, keyed by the hub's person id.** A pass for someone the host hasn't seen adds a row; adopting PuyaCraft gives Puya's and Adrian's existing rows their hub ids, so their answers, kept questions and history stay theirs. Dropped: hosts keeping no people (every table referring to a developer would change) | Recommended and chosen (2027-01-01); shared with host 0007 |
+| 5 | **Command line: `start`, `publish-app`, `adopt`, `status`.** `huddle-hub start` (the first run, with nothing to adopt, creates the owner invite and prints it), `huddle-hub publish-app`, `huddle-hub adopt --codebase <dir>` (imports a stopped host's data folder as a project), `huddle-hub status`. Projects, users and access are managed from the owner's hub view in the app. Dropped: everything on the command line too | Recommended and chosen (2027-01-01) |
+| 6 | **Adopting a host makes its owner the hub owner with the same token;** its developers become hub accounts with their tokens and developer access to that project. Puya's and Adrian's apps sign in to the hub without a new invite. Dropped: a fresh owner invite | Recommended and chosen (2027-01-01) |
+| 7 | **One device per person, as today:** joining from a new device replaces the old one (its token stops working). Dropped: several devices per person | Puya (2027-01-01), reason not recorded |
+| 8 | **Sign-in ends with `hub.welcome`:** the person, whether they're the hub owner, their projects (role, state, waiting counts), the newest app version; then pushes for project state changes, badges and access changes. Opening a project is a `project.open` request; the hub wakes the host and replies with its path (`/p/<id>/ws`) once it's ready. Dropped: separate requests for each part | Recommended and chosen (2027-01-01) |
+| 9 | **The store** (below): people (one token each), invites with grants, projects with settings, access rows for everyone but the hub owner, usage per project and day, the activity log. The pass key is made at each start and kept in memory only | Proposal accepted (2027-01-01) |
+| 10 | **Routes on port 7420:** `/ws` the app's hub connection; `/p/<id>/ws` and `/p/<id>/git/root` forwarded to the project's host (git's token login checked by the hub); `/download` and `/app/…` the app's files; a 0.3.x app's hello gets "update required" | Proposal accepted (2027-01-01) |
+| 11 | **The hub owner's requests:** `project.add {name, root}` (checks, starter huddle.json), `project.update {id, idle, alwaysOn, settings}`, `project.remove {id}` (data kept on disk), `project.start` / `project.stop`, `project.huddleJson {id, text}` (saved, the lead commits it), `invite.create {name, grants}` (code and message), `person.remove` / `person.revoke`, `access.set {person, project, role or none}`, `activity.get {limit}`, `hub.state` (projects, people, access, usage by day). Each answers ok or an error; changes are pushed to every owner view | Proposal accepted (2027-01-01) |
 
 ## Open questions
-- The hub's store schema and how the PuyaCraft import maps its developers and tokens.
-- The pass: format, signing, lifetime, how the host receives it.
-- The hub ↔ host control channel (state, usage, waiting counts, settings, stop).
-- The app ↔ hub messages (protocol 2.0): sign-in, project list, open, badges, owner actions.
-- The HTTP routes and how forwarding handles git and downloads.
-- The command line (`start`, `publish-app`, `add-project`, adopting a host).
+None.
 
 ## Database
-A new store (SQLite, numbered migrations): people, devices/tokens, invites, projects, access, usage, activity (details to be decided).
+A new store (SQLite, numbered migrations; decision 9):
+- `people`: id, name, is_owner, token_hash, device_name, joined_at, last_seen, removed_at
+- `invites`: code, name, grants (JSON `[{project, role}]`), created_at, expires_at, used_by
+- `projects`: id (slug), name, root, data_dir, port, idle_minutes (default 120), always_on, settings (JSON: model, effort, builder), created_at, removed_at
+- `access`: person_id, project_id, role (developer or owner)
+- `usage`: project_id, day, tokens_in, tokens_out, cost
+- `activity`: id, at, kind, person_id, project_id, text
+Adopting a host (decision 6) fills `people` and `access` from its developers and tokens and `projects` with its folder; the host's own store is left as is.
 
 ## Commits
 | Commit | Date | Release | What |
