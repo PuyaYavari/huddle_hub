@@ -3,17 +3,23 @@
 Runs one Huddle installation for several projects (product feature 0004 Multi-project hub): the accounts, devices and invites, the projects and who may open which, a host process (lead and builder) per project started on demand and stopped when idle, one address and port (7420) that forwards each project's WebSocket, git and files to its host, the desktop app's installer and updates, usage across projects and an activity log. Product goal, architecture, settled decisions and how we work: the root `CLAUDE.md` (Huddle_Root).
 
 ## Status
-0001 Hub is being discussed (broken down from product 0004 on 2027-01-01). No code yet.
+0001 Hub is built and tested, waiting for the app side (client 0006) and the PuyaCraft migration; In progress (Puya).
 
 ## Stack
-Intended: TypeScript (ESM, strict) on Node 24 or newer (`node:sqlite`), `ws`, `zod` 4, Vitest, like the host. Depends on `@huddle/protocol` in `../host/protocol` by path (product 0004 decision 21).
+TypeScript (ESM, strict) on Node 24 or newer (`node:sqlite`), `ws`, `zod` 4, Vitest, like the host. Depends by path on `@huddle/protocol` (`../host/protocol`) and `@huddle/host` (`../host/server`): it imports the host's compiled helpers and forks the host's `dist/cli.js`, so **build the host first** (`npx tsc -b protocol server` in `host/`).
 
 ## Code structure
-Filled in as code arrives.
+- `src/cli.ts`: `huddle-hub start | adopt | publish-app | status`.
+- `src/hub.ts`: `Hub`, the HTTP/WebSocket server on 7420: `/ws` (the app's hub connection: hello/join, `hub.*` requests, pushes), `/p/<id>/ws` and `/p/<id>/git/root` (checked, then forwarded with the pass), `/download` and `/app/` (the host's `AppReleases`); idle stops, the shared usage pause.
+- `src/processes.ts`: `ProjectProcess`, one forked host per project and its IPC (`HubToHost` / `HostToHub` in the protocol).
+- `src/proxy.ts`: the reverse proxy. `src/store.ts`: `HubStore`. `src/adopt.ts`: adopting a host. `src/starter.ts`: starter huddle.json.
+- `test/`: `store.test.ts`, `hub.test.ts` (real host processes, no lead), `wsclient.ts` (a scripted WebSocket client).
 
 ## Conventions
 - Never talks to Claude itself: the hosts it starts do.
 - Hosts behind the hub listen only on 127.0.0.1; only the hub faces the network.
 
 ## Commands
-Filled in as code arrives.
+- `npm install`, then `npx tsc -p .` (build) and `npx vitest run` (tests, ~5 s; they start real host processes from `../host/server/dist`).
+- `node dist/cli.js start [--owner <name>] [--local-only] [--no-lead]`: the hub on 127.0.0.1 and the Tailscale address, port 7420.
+- `node dist/cli.js adopt --codebase <dir> [--data <host data>] [--name <name>]`, `node dist/cli.js publish-app [--from <client/release>]`, `node dist/cli.js status`.

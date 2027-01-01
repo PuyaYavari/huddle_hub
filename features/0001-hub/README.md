@@ -47,6 +47,23 @@ A new store (SQLite, numbered migrations; decision 9):
 - `activity`: id, at, kind, person_id, project_id, text
 Adopting a host (decision 6) fills `people` and `access` from its developers and tokens and `projects` with its folder; the host's own store is left as is.
 
+## Built
+- `src/store.ts` (`HubStore`): the store below, with invites that grant projects, one token per person (a new device replaces it and the old token is told apart as "replaced"), access where the hub owner owns every project, usage per project and day, the activity log.
+- `src/processes.ts` (`ProjectProcess`): one forked `huddle-host start --hub` per project (decision 1); asleep → starting → running → stopping → asleep, or failed; the init message carries the pass key and settings; state, usage, limit and stopping reports come back over IPC; a crash restarts it up to 3 times in 10 minutes, then it's failed with the last lines of its `huddle.log` and stderr; a note for the lead (`event`) is written to `pending-events.json` when the host is asleep.
+- `src/proxy.ts`: the reverse proxy (decision 3); drops a client-sent pass and adds the hub's.
+- `src/hub.ts` (`Hub`): the routes (decision 10), sign-in and join with the same rules as the host (version check, a wrong-code limit per address, one connection per person), `hub.welcome` with cards and, on the hub's own computer, each project's root (decision 8), `hub.open` → `hub.ready`, the owner's requests (decision 11), pushes of changed cards and of the owner view, idle stops, the shared usage pause, always-on projects started with the hub, the app's files.
+- `src/adopt.ts`: `huddle-hub adopt` (decisions 5, 6) runs the host's `export-people` and imports its people with their token hashes; the owner becomes the hub owner when the hub has none; revoked people are left out; the project keeps the host's data folder.
+- `src/starter.ts`: the starter `huddle.json` from the stack (gradlew, package.json, pubspec.yaml, Python, .NET).
+- `src/cli.ts`: `start` (the first start prints the hub owner's invite), `adopt`, `publish-app`, `status`. Data in `%LOCALAPPDATA%\Huddle\hub` (next to the hosts' folders; `--hub-data` or `HUDDLE_HUB_HOME`).
+- Tests (`test/`): the store (8) and the hub with real host processes and no Claude lead (16): sign-in, refusals (bad token, 0.3.x apps get "update client"), a developer's cards and limits, waking a project and forwarding its WebSocket and git with the pass, 401/403/404 on project routes, losing access disconnects and updates the cards, the shared usage pause and resume, the careful stop, a crash restart, invites with grants, signing someone out, adding a project (git and remote checks, starter, huddle.json saved and the lead's note kept), app updates only with a token, the idle stop, failure after three restarts, adopting a host's people and tokens.
+
+### Differences from the documents
+- **The hub reuses the host's build** (`@huddle/host` by path, importing its compiled `apps`, `net`, `paths`, `log` and store helpers, and forking its `cli.js`) instead of small copies (product 0004 decision 21 said copies). Reason: the hub and its hosts then always run the same build, and the app-release, network and invite-code code isn't duplicated. To be confirmed by Puya.
+- **No port column:** each host gets a free local port from the system when it starts; the hub learns it from the host's `ready` report. Nothing needs a fixed port behind the hub.
+- **Settings reach a host at its next start** (model, effort, builder); always on starts it at once.
+- **Badges count questions only** so far (the host reports waiting questions per person); waiting commands aren't counted yet.
+- **Adopting a second host whose person already exists at the hub** (same name) keeps that person's hub token: one device per person (decision 7).
+
 ## Commits
 | Commit | Date | Release | What |
 |---|---|---|---|

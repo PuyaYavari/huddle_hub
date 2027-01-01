@@ -1,0 +1,26 @@
+{
+  "name": "huddle-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Huddle hub: one installation for several projects (product 0004)",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "bin": { "huddle-hub": "dist/cli.js" },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "npm run build && vitest run",
+    "start": "node dist/cli.js start"
+  },
+  "dependencies": {
+    "@huddle/host": "file:../host/server",
+    "@huddle/protocol": "file:../host/protocol",
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}
