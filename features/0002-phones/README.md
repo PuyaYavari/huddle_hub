@@ -18,17 +18,22 @@ The hub side of phones: a phone sign-in per person next to the PC's, pairing, on
 - **The whole Hub section works on the phone** (decision 11).
 - **Testing** (decision 21): hub tests for the phone sign-in, one connection at a time, pairing, revoking and push sending.
 
-## Open questions
-- The store: how phone sign-ins, pairing codes, passkeys and push subscriptions are kept.
-- The pairing code: format, lifetime, single use.
-- "Use here": exactly what happens to the other connection, and what the lead is told.
-- The lock: checked by the hub (the passkey is part of signing in) or only on the phone.
-- Web Push: the keys (VAPID), where they're kept, a library or our own code, what the hub knows to send "new questions" and "needs your PC".
-- The HTTPS address: how the hub learns its `.ts.net` name for the QR, and the `tailscale serve` setup.
-
 ## Decisions
 | # | Decision | Why |
 |---|---|---|
+| 1 | **A `devices` table**: person, kind (`pc`/`phone`), token hash, push subscription, created and last seen; at most one `pc` and one `phone` per person. The PC sign-ins move there from `people.token_hash` (a migration); revoking deletes the row. No passkey column (decision 3). Dropped: extra columns on `people` | Recommended and chosen (2027-01-01); room for iOS or a second phone later |
+| 2 | **The pairing code is random, single use and valid 10 minutes**, made by the PC app's "Add a phone" (asked of the hub) and shown as a QR and as text; pairing a new phone replaces the person's old phone sign-in. Dropped: valid until used | Recommended and chosen (2027-01-01); a photo of the QR is useless later |
+| 3 | **The fingerprint lock is checked only on the phone**: the app asks for it before showing anything; the hub only sees the phone's token. Dropped: the hub checking a passkey at each sign-in | Puya (2027-01-01), reason not recorded |
+| 4 | **Web Push with the `web-push` npm library**; the VAPID keys are made at the first start and kept in the hub's data folder; subscriptions per phone device. Dropped: our own implementation | Recommended and chosen (2027-01-01) |
+| 5 | **"Use here": the hub ends the replaced connection with "in use on your phone/PC"**, and that app doesn't reconnect until its person taps "Use here" (no ping-pong). The project's host sees the person's device kind change, and the lead gets an event. Dropped: keeping it connected read-only | Recommended and chosen (2027-01-01) |
+| 6 | **The hub learns its HTTPS address from Tailscale** (`tailscale status --json`) at start and checks that `tailscale serve` forwards HTTPS to it; Hub > Projects shows "Phones: ready" or the one command to run; `--https-name` overrides. Dropped: setting it by hand only | Recommended and chosen (2027-01-01) |
+| 7 | **Hosts report events; the hub decides who gets a push.** Over IPC a host reports a batch ready for someone, PC work waiting for someone, an approval waiting, a Planning reply or proposal. The hub pushes to that person's phone only when they aren't connected anywhere (PC-work pushes always), at most one "new questions" push per 10 minutes per person. Dropped: hosts sending pushes themselves | Recommended and chosen (2027-01-01) |
+
+## Open questions
+None.
+
+## Database
+Migration: a `devices` table (person, kind pc/phone, token hash, push subscription JSON, created_at, last_seen; unique per person and kind); the PC tokens move there from `people.token_hash`; a `pairing_codes` table (code hash, person, expires_at, used_at). The VAPID keys live in a file in the hub's data folder, not the database.
 
 ## Commits
 | Commit | Date | Release | What |
