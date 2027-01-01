@@ -2,6 +2,7 @@
 // host and forwarding WebSocket and git with the pass, access changes, careful and idle stops,
 // crash restarts and failure, the shared usage pause, the owner's requests, adopting a host, app
 // updates for old apps (hub 0001, host 0007, product 0004).
+import { PROTOCOL_VERSION } from "@huddle/protocol";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +95,7 @@ describe("the hub with real hosts", () => {
     const a = await WsClient.connect(`${s.ws}/ws`);
     expect(await a.hello("nope")).toMatchObject({ type: "refused", reason: "bad_token" });
     const b = await WsClient.connect(`${s.ws}/ws`);
-    expect(await b.hello(s.dev.token, "1.8")).toMatchObject({ type: "refused", reason: "version_mismatch", update: "client", hostVersion: "2.0" });
+    expect(await b.hello(s.dev.token, "1.8")).toMatchObject({ type: "refused", reason: "version_mismatch", update: "client", hostVersion: PROTOCOL_VERSION });
   });
 
   it("shows a developer only their projects and keeps owner requests from them", async () => {
