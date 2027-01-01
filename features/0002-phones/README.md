@@ -53,3 +53,5 @@ Migration: a `devices` table (person, kind pc/phone, token hash, push subscripti
 ## Commits
 | Commit | Date | Release | What |
 |---|---|---|---|
+| [77f775f](https://github.com/PuyaYavari/huddle_host/commit/77f775f0e9959a38d0e586c1694a7eb387bada5e) (host) | 2027-01-01 | | 2.1 hub protocol for phones; a project disconnect with `elsewhere` |
+| [f5a8917](https://github.com/PuyaYavari/huddle_hub/commit/f5a89178727f00020df3dc49f936d214765ba256) | 2027-01-01 | | Devices, pairing, one connection at a time, tickets, push, `/m/` |
