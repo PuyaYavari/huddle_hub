@@ -1,6 +1,6 @@
 # Phones
 
-**Status:** Discussing (broken down from product 0005 on 2027-01-01) · **Project:** hub (`hub/`)
+**Status:** In progress (Puya; agreed 2027-01-01; broken down from product 0005 on 2027-01-01) · **Project:** hub (`hub/`)
 **Related:** host 0008 PC-only work, client 0007 Mobile
 **Product feature:** [0005 Mobile app](../../../features/0005-mobile-app/README.md)
 
