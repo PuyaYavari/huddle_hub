@@ -160,6 +160,7 @@ describe.concurrent("publishing later", () => {
     git(join(p.root, "app"), "commit", "-qm", "work");
     git(p.root, "commit", "-qam", "pointer");
     writeFileSync(join(p.root, "README.md"), "not committed yet");
+    expect(r.s.progress(p.id)).toMatchObject({ github: null, folders: ["backend", "app"] });
     const g = choice(CARD);
     r.state.fail = /repo create alice\/Game_Root/;
     expect(await (await r.s.publish(p.id, g, ready)).work).toBe(false);

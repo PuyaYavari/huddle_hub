@@ -2,7 +2,7 @@
 // the owner confirms the setup card, publishing a local project later, and cancelling. Every git
 // and GitHub step runs here, never next to the agents, and never through a shell.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -196,7 +196,10 @@ export class ProjectStarter {
   progress(projectId: string): SetupProgress | null {
     const s = this.store.setupOf(projectId);
     if (!s || !s.steps.length) return null;
-    return { steps: s.steps, github: s.github, created: s.created, folders: s.card?.layout === "multi" ? s.card.projects.map((p) => p.folder) : [] };
+    const project = this.store.project(projectId);
+    // Publishing later names the projects that are there now; some may have been added by hand.
+    const folders = project?.setup === "ready" && project.localOnly ? submoduleFolders(project.root) : s.card?.layout === "multi" ? s.card.projects.map((p) => p.folder) : [];
+    return { steps: s.steps, github: s.github, created: s.created, folders };
   }
 
   /** The owner confirmed (or retries): once `prepare` (the host stopping) is done, runs the steps that aren't done; resolves when all are, or one failed. */
@@ -228,7 +231,7 @@ export class ProjectStarter {
   /** A local project goes to GitHub: its sub-projects, their new addresses, then the root (decision 6). Returns once the choice is checked; `work` is the steps. */
   async publish(projectId: string, github: GithubChoice, prepare: () => Promise<void>): Promise<{ work: Promise<boolean> }> {
     const project = this.store.project(projectId)!;
-    const folders = await this.submodules(project.root);
+    const folders = submoduleFolders(project.root);
     if (this.running.has(projectId)) throw new HubError("conflict", "it's being published already");
     const old = this.store.setupOf(projectId);
     if (!old) throw new HubError("conflict", "this project wasn't started here");
@@ -371,7 +374,7 @@ export class ProjectStarter {
 
   private async makeRoot(project: Project, s: SetupRow, folders: string[]): Promise<void> {
     write(project.root, rootFiles(project.name, s.card!, s.github, this.base));
-    const there = new Set(await this.submodules(project.root));
+    const there = new Set(submoduleFolders(project.root));
     for (const f of folders) {
       // The folders are repositories already: git takes them over in place.
       if (!there.has(f)) await git(project.root, "submodule", "add", "--", s.github ? this.url(s.github, s.github.repos[f]!) : `./${f}`, f);
@@ -384,10 +387,11 @@ export class ProjectStarter {
     await git(root, "add", "--", ".gitmodules");
     if ((await tryGit(root, "diff", "--cached", "--quiet", "--", ".gitmodules")) === null) await git(root, "commit", "-q", "-m", "Projects are on GitHub: submodule addresses", "--", ".gitmodules");
   }
+}
 
-  /** A root's sub-project folders. */
-  async submodules(root: string): Promise<string[]> {
-    const out = await tryGit(root, "config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.path$");
-    return (out ?? "").split(/\r?\n/).map((l) => l.slice(l.indexOf(" ") + 1)).filter(Boolean);
-  }
+/** The sub-projects a root has now, from its .gitmodules. */
+export function submoduleFolders(root: string): string[] {
+  const file = join(root, ".gitmodules");
+  if (!existsSync(file)) return [];
+  return [...readFileSync(file, "utf8").matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)].map((m) => m[1]!);
 }

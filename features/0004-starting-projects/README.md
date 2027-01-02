@@ -1,6 +1,6 @@
 # Starting projects
 
-**Status:** Agreed (2027-01-02, broken down from product 0008) · **Project:** hub (`hub/`)
+**Status:** In progress (2027-01-02: built and tested; the real project on the owner's hub is left, product decision 18) · **Project:** hub (`hub/`)
 **Related:** host 0010 Project setup discussion, client 0009 Start a project
 **Product feature:** [0008 Start a project](../../../features/0008-start-a-project/README.md)
 
@@ -53,6 +53,12 @@ A single repository skips steps 2 and 3 and uses the smaller template set.
 
 **Running git and gh:** with argument lists, never through a shell, since names come from a form. gh uses the login of the hub's computer; the hub stores no GitHub token and writes none to its log.
 
+**As built (small details added while implementing):**
+- The templates also write a `.gitignore` with `CLAUDE.local.md`, so each repository can have uncommitted machine notes.
+- A publishing that failed is retried with the same request (`hub.project.publish`), not the creation's retry. It publishes the submodules the root has at that moment.
+- Cancelling waits up to 20 s for the lead to end its turn, then deletes the folders in the background.
+- While the folders are being created, the project's host doesn't run and the project can't be opened or removed.
+
 ## Testing
 - Temporary folders, real git and a fake gh: both template sets (no placeholder left), local and GitHub, a failure at every step followed by a retry, a taken name, a hub restart halfway, cancelling with and without the owner's own files, publishing later, a recursive clone of the result, owner only.
 - The real project on the owner's hub (product decision 18).
@@ -62,9 +68,11 @@ None.
 
 ## Database
 One new migration in the hub's store, additive:
-- **projects:** `setup` (setting-up, creating, failed, writing-docs, ready; existing rows become ready) and `local_only` (existing rows: no).
-- **project_setups:** project, the confirmed card (JSON), the GitHub choice (account, visibility, names), the steps with their results (JSON), started and finished times.
-- **settings:** the default place for new projects.
+- **projects:** new columns `setup` (setting-up, creating, failed, writing-docs, ready; existing rows become ready) and `local_only` (existing rows: 0).
+- **project_setups** (one per started project, deleted with it): `kind` (create, publish), `seed_commit` (the commit made at the start), `card`, `github`, `steps` and `created` (the repositories the hub made) as JSON, `started_at`, `finished_at`.
+- **settings** (key, value): `place`, the default place for new projects.
+
+Additive: an older hub ignores them, but would show a project that is still being set up as an ordinary one.
 
 ## Commits
 | Commit | Date | Release | What |
