@@ -77,3 +77,5 @@ Additive: an older hub ignores them, but would show a project that is still bein
 ## Commits
 | Commit | Date | Release | What |
 |---|---|---|---|
+| [12dee5b](https://github.com/PuyaYavari/huddle_hub/commit/12dee5b93981c428ecaaa3b98ca4ac965062c834) | 2027-01-02 | | Templates, the creation steps, GitHub, cancelling, publishing later |
+| [6684a55](https://github.com/PuyaYavari/huddle_hub/commit/6684a55f3ee58d922b64b92b800ace2dc2d164a2) | 2027-01-02 | | Publishing uses the submodules there now; docs |
