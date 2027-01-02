@@ -79,3 +79,4 @@ Additive: an older hub ignores them, but would show a project that is still bein
 |---|---|---|---|
 | [12dee5b](https://github.com/PuyaYavari/huddle_hub/commit/12dee5b93981c428ecaaa3b98ca4ac965062c834) | 2027-01-02 | | Templates, the creation steps, GitHub, cancelling, publishing later |
 | [6684a55](https://github.com/PuyaYavari/huddle_hub/commit/6684a55f3ee58d922b64b92b800ace2dc2d164a2) | 2027-01-02 | | Publishing uses the submodules there now; docs |
+| [5eec5bd](https://github.com/PuyaYavari/huddle_hub/commit/5eec5bd657d566f543137ddd0c2588fd52d7b4c1) | 2027-01-02 | | Test time limits that fit a slow CI machine |
