@@ -3,7 +3,7 @@
 Runs one Huddle installation for several projects (product feature 0004 Multi-project hub): the accounts, devices and invites, the projects and who may open which, a host process (lead and builder) per project started on demand and stopped when idle, one address and port (7420) that forwards each project's WebSocket, git and files to its host, the desktop app's installer and updates, usage across projects and an activity log. Product goal, architecture, settled decisions and how we work: the root `CLAUDE.md` (Huddle_Root).
 
 ## Status
-0001 Hub is Done (2027-01-01). 0002 Phones (product 0005 Mobile app) is Done (2027-01-01). 0003 Activity on cards (product 0007) is In progress. 0004 Starting projects (product 0008) is In progress: built, waiting for a real project. Phones reach the hub at `https://<machine>.<tailnet>.ts.net/m/` through `tailscale serve`. Where a live hub runs on this machine: `CLAUDE.local.md`.
+0001 Hub is Done (2027-01-01). 0002 Phones (product 0005 Mobile app) is Done (2027-01-01). 0003 Activity on cards (product 0007) is In progress. 0004 Starting projects (product 0008) is Done (2027-01-02). Phones reach the hub at `https://<machine>.<tailnet>.ts.net/m/` through `tailscale serve`. Where a live hub runs on this machine: `CLAUDE.local.md`.
 
 ## Stack
 TypeScript (ESM, strict) on Node 24 or newer (`node:sqlite`), `ws`, `zod` 4, Vitest, like the host. Depends by path on `@huddle/protocol` (`../host/protocol`) and `@huddle/host` (`../host/server`): it imports the host's compiled helpers and forks the host's `dist/cli.js`, so **build the host first** (`npx tsc -b protocol server` in `host/`).
