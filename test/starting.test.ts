@@ -3,12 +3,10 @@
 // has its own folders and store, so they run side by side (starting git is slow on Windows).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ProjectStarter } from "../src/starting.js";
 import { HubError, HubStore } from "../src/store.js";
 import { CARD, choice, git, ONE, ready, starter, steps, texts, tmp } from "./starting-rig.js";
-
-vi.setConfig({ testTimeout: 60_000 });
 
 describe.concurrent("the form", () => {
   it("suggests the last place, else where most projects are, and a safe folder name", async () => {

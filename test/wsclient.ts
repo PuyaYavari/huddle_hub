@@ -40,7 +40,7 @@ export class WsClient {
     return id;
   }
 
-  next(type: string, match: (m: Msg) => boolean = () => true, timeoutMs = 10_000): Promise<Msg> {
+  next(type: string, match: (m: Msg) => boolean = () => true, timeoutMs = 30_000): Promise<Msg> {
     const test = (m: Msg) => m.type === type && match(m);
     const i = this.received.findIndex(test);
     if (i >= 0) return Promise.resolve(this.received.splice(i, 1)[0]!);

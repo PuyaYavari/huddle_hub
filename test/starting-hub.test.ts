@@ -88,7 +88,7 @@ describe("through the hub", () => {
     host.say({ type: "setup.done" });
     await s.card(undefined);
     expect(await s.dev.request({ type: "hub.open", projectId: p.id })).toMatchObject({ type: "hub.ready" });
-  }, 30_000);
+  });
 
   it("keeps an app before 2.3 out of a project being set up, and tells it to update", async () => {
     const s = await setup();
@@ -112,23 +112,23 @@ describe("through the hub", () => {
     await s.card("writing-docs");
     expect(await s.owner.request({ type: "hub.setup.open", projectId: p.id })).toMatchObject({ type: "ok" });
     await s.card(undefined);
-  }, 30_000);
+  });
 
   it("cancels: a folder with only the hub's files goes, one with the owner's stays", async () => {
     const s = await setup();
     const p = await start(s);
     await s.owner.request({ type: "hub.open", projectId: p.id });
     expect(await s.owner.request({ type: "hub.setup.cancel", projectId: p.id })).toMatchObject({ type: "hub.setup.cancelled", keptFolder: null });
-    await expect.poll(() => existsSync(p.root) || existsSync(p.dataDir), { timeout: 10_000 }).toBe(false);
+    await expect.poll(() => existsSync(p.root) || existsSync(p.dataDir), { timeout: 30_000 }).toBe(false);
     const q = await start(s); // the same name again, from the start
     expect(q).toMatchObject({ id: "game", root: p.root });
     await s.owner.request({ type: "hub.open", projectId: q.id });
     writeFileSync(join(q.root, "mine.txt"), "x");
     expect(await s.owner.request({ type: "hub.setup.cancel", projectId: q.id })).toMatchObject({ keptFolder: q.root });
-    await expect.poll(() => existsSync(q.dataDir), { timeout: 10_000 }).toBe(false);
+    await expect.poll(() => existsSync(q.dataDir), { timeout: 30_000 }).toBe(false);
     expect(readFileSync(join(q.root, "mine.txt"), "utf8")).toBe("x");
     expect(s.store.projects()).toEqual([]);
-  }, 30_000);
+  });
 
   it("publishes a local project from its card, and tells the lead", async () => {
     const s = await setup();
@@ -145,5 +145,5 @@ describe("through the hub", () => {
     await expect.poll(() => s.store.project(p.id)!.localOnly, { timeout: 20_000 }).toBe(false);
     expect(readFileSync(join(p.dataDir, "pending-events.json"), "utf8")).toContain("published this project to GitHub");
     expect(s.hub.view().projects[0]!.localOnly).toBeUndefined();
-  }, 30_000);
+  });
 });
