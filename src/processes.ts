@@ -6,7 +6,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HostToHub, type HubToHost, type ProjectState } from "@huddle/protocol";
+import { HostToHub, type HostSetup, type HubToHost, type ProjectState } from "@huddle/protocol";
 import type { Project } from "./store.js";
 
 export const RESTARTS = 3;
@@ -19,6 +19,8 @@ export interface ProcessEvents {
   limit: [reason: string, until: number];
   /** Something for people's phones (hub 0002 decision 7). */
   notify: [m: Extract<HostToHub, { type: "notify" }>];
+  /** A project being set up: the card was confirmed, or its docs are written (hub 0004). */
+  setup: [m: Extract<HostToHub, { type: "setup.confirmed" | "setup.done" }>];
   log: [level: "info" | "warn" | "error", text: string];
 }
 
@@ -32,6 +34,8 @@ export interface ProcessOptions {
   readyTimeoutMs?: number;
   /** Extra node arguments or environment for tests. */
   env?: NodeJS.ProcessEnv;
+  /** What to tell a host whose project is being set up (host 0010). */
+  setupFor?: (project: Project) => HostSetup | undefined;
 }
 
 export class ProjectProcess extends EventEmitter<ProcessEvents> {
@@ -110,7 +114,8 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
       this.exited(code, stderr);
     });
     child.on("error", (e) => this.emit("log", "error", `${project.name}: ${e.message}`));
-    this.send({ type: "init", key: this.opts.key.toString("base64"), projectId: project.id, settings: project.settings });
+    const setup = this.opts.setupFor?.(project);
+    this.send({ type: "init", key: this.opts.key.toString("base64"), projectId: project.id, settings: project.settings, ...(setup ? { setup } : {}) });
   }
 
   protected handle(m: HostToHub): void {
@@ -140,6 +145,10 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
         return;
       case "notify":
         this.emit("notify", m);
+        return;
+      case "setup.confirmed":
+      case "setup.done":
+        this.emit("setup", m);
         return;
       case "stopping":
         this.waitingFor = m.waitingFor;
@@ -202,6 +211,11 @@ export class ProjectProcess extends EventEmitter<ProcessEvents> {
       this.send({ type: "stop" });
     }
     return done;
+  }
+
+  /** Ends a host that is stopping but takes too long (a cancelled setup): no restart follows. */
+  cutShort(): void {
+    if (this.state === "stopping") this.kill();
   }
 
   /** Force-ends the process (hub shutdown after the careful stop timed out). */

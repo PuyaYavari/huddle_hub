@@ -2,7 +2,7 @@
 // as the hub, so a test can play the lead (ask questions, send commands, write the overview) on a
 // Host it holds, while the app goes through the real hub. Passed to Hub as `processFactory`.
 import type { Host } from "@huddle/host/dist/host.js";
-import type { HubToHost } from "@huddle/protocol";
+import type { HostSetup, HostToHub, HubToHost } from "@huddle/protocol";
 import { ProjectProcess, type ProcessOptions } from "./processes.js";
 import type { Project } from "./store.js";
 
@@ -13,8 +13,11 @@ export class InProcessProject extends ProjectProcess {
   constructor(
     project: Project,
     opts: ProcessOptions,
-    /** Makes the project's host with the hub's pass key (it must listen on 127.0.0.1, port 0). */
-    private readonly build: (hubKey: Buffer) => Host,
+    /**
+     * Makes the project's host with the hub's pass key (it must listen on 127.0.0.1, port 0). `setup`
+     * is set while the project is being set up, and `toHub` is how that host reaches the hub (host 0010).
+     */
+    private readonly build: (hubKey: Buffer, setup: HostSetup | undefined, toHub: (m: HostToHub) => void) => Host,
     private readonly stateMs = 100,
   ) {
     super(project, opts);
@@ -24,7 +27,7 @@ export class InProcessProject extends ProjectProcess {
     this.state = "starting";
     this.error = null;
     this.emit("changed");
-    const host = this.build(this.opts.key);
+    const host = this.build(this.opts.key, this.opts.setupFor?.(this.project), (m) => this.handle(m));
     this.host = host;
     host.start().then(
       (bound) => {

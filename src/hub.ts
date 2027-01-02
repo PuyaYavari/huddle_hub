@@ -23,17 +23,21 @@ import {
   PASS_LIFETIME_MS,
   PROTOCOL_VERSION,
   signPass,
+  type GithubChoice,
+  type HostSetup,
   type HubClientMessage,
   type HubMessage,
   type DeviceInfo,
   type HubView,
   type PhonesSetup,
   type ProjectCard,
+  type SetupCard,
   type WithoutId,
 } from "@huddle/protocol";
 import { ProjectProcess, type ProcessOptions } from "./processes.js";
 import { forwardHttp as forwardHttpTo, forwardUpgrade as forwardUpgradeTo } from "./proxy.js";
 import { starterHuddleJson } from "./starter.js";
+import { ProjectStarter, type GhRunner } from "./starting.js";
 import { Push, type PushPayload, type PushSender } from "./push.js";
 import { HubError, HubStore, type DeviceKind, type DeviceRow, type Person, type Project } from "./store.js";
 import { detectPhones } from "./tailscale.js";
@@ -70,6 +74,11 @@ export interface HubOptions {
   pushSender?: PushSender;
   /** The least time between two "new questions" pushes to one person (hub 0002 decision 7). */
   questionsPushGapMs?: number;
+  /** Runs gh, and where its repositories are (tests: a fake and a folder; hub 0004). */
+  gh?: GhRunner;
+  githubBase?: string;
+  /** How long the lead may write a new project's docs before "Open anyway" is offered. */
+  stuckAfterMs?: number;
 }
 
 interface Conn {
@@ -82,6 +91,8 @@ interface Conn {
   alive: boolean;
   /** The cards last sent, to push only changes. */
   lastCards: string;
+  /** The app's protocol version: before 2.3 it can't show a project being set up (host 0010 decision 16). */
+  version: string;
 }
 
 export class Hub {
@@ -110,12 +121,21 @@ export class Hub {
   /** Per person: when they last got a "new questions" push, and the counts it was about. */
   private readonly questionPushes = new Map<number, number>();
   private readonly lastWaiting = new Map<string, number>();
+  private readonly starter: ProjectStarter;
 
   constructor(private readonly opts: HubOptions) {
     this.store = opts.store;
     this.log = opts.log ?? silentLogger;
     this.now = opts.now ?? (() => new Date());
     this.apps = new AppReleases(join(opts.dataDir, "app"), opts.appWatchMs ? { watchMs: opts.appWatchMs } : {});
+    this.starter = new ProjectStarter({
+      store: this.store,
+      changed: () => this.schedulePush(),
+      log: (level, text) => this.log(level, text),
+      now: this.now,
+      ...(opts.gh ? { gh: opts.gh } : {}),
+      ...(opts.githubBase ? { githubBase: opts.githubBase } : {}),
+    });
     if (opts.phones) this.phones = opts.phones;
     if (opts.pushSender) this.pushSender = opts.pushSender;
     else {
@@ -132,6 +152,7 @@ export class Hub {
   // ---- lifecycle --------------------------------------------------------------
 
   async start(): Promise<{ host: string; port: number }[]> {
+    this.starter.recover();
     for (const p of this.store.projects()) this.processFor(p);
     const bound: { host: string; port: number }[] = [];
     for (const { host, port } of this.opts.listen) {
@@ -168,13 +189,14 @@ export class Hub {
       this.timers.push(setInterval(() => void check(), 5 * 60_000));
     }
     // Always-on projects start with the hub (product 0004 decision 5).
-    for (const proc of this.processes.values()) if (proc.project.alwaysOn) this.wake(proc, true);
+    for (const proc of this.processes.values()) if (proc.project.alwaysOn || proc.project.setup === "writing-docs") this.wake(proc, true).catch(() => {});
     return bound;
   }
 
   /** Closes every connection and stops every host carefully (host 0007 decision 1). */
   async stop(): Promise<void> {
     this.stopping = true;
+    await this.starter.stop();
     for (const t of this.timers) clearInterval(t);
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     if (this.pushTimer) clearTimeout(this.pushTimer);
@@ -202,7 +224,7 @@ export class Hub {
       proc.project = project;
       return proc;
     }
-    const popts: ProcessOptions = { hostCli: this.opts.hostCli, key: this.key, lead: this.opts.lead, env: this.opts.hostEnv, readyTimeoutMs: this.opts.readyTimeoutMs };
+    const popts: ProcessOptions = { hostCli: this.opts.hostCli, key: this.key, lead: this.opts.lead, env: this.opts.hostEnv, readyTimeoutMs: this.opts.readyTimeoutMs, setupFor: (p) => this.setupFor(p) };
     proc = this.opts.processFactory ? this.opts.processFactory(project, popts) : new ProjectProcess(project, popts);
     let lastState = proc.state;
     proc.on("changed", () => {
@@ -216,7 +238,8 @@ export class Hub {
       }
       this.schedulePush();
     });
-    proc.on("usage", (u) => this.store.addUsage(project.id, u, this.now()));
+    proc.on("setup", (m) => (m.type === "setup.confirmed" ? this.confirmed(project.id, m.card, m.github) : this.setupDone(project.id, "the lead filled in its docs")));
+    proc.on("usage", (u) => this.store.project(project.id) && this.store.addUsage(project.id, u, this.now()));
     proc.on("limit", (reason, until) => this.pauseAll(project.id, reason, until));
     proc.on("notify", (m) => {
       for (const hubId of m.hubIds) {
@@ -238,10 +261,107 @@ export class Hub {
   }
 
   private wake(proc: ProjectProcess, byOwner = false): Promise<void> {
+    // No host while the folders and repositories are being made (hub 0004).
+    const setup = this.store.project(proc.project.id)?.setup;
+    if (setup === "creating" || setup === "failed" || this.starter.isRunning(proc.project.id)) return Promise.reject(new Error(`${proc.project.name} is being created; it opens when that's done`));
     return proc.ensureRunning(byOwner).catch((e: Error) => {
       this.log("warn", e.message);
       throw e;
     });
+  }
+
+  // ---- starting projects (product 0008, hub 0004) ------------------------------
+
+  private setupFor(p: Project): HostSetup | undefined {
+    const project = this.store.project(p.id);
+    if (project?.setup === "setting-up") return { name: project.name, phase: "discuss" };
+    if (project?.setup === "writing-docs") return { name: project.name, phase: "write", github: this.store.setupOf(project.id)?.github ?? null };
+    return undefined;
+  }
+
+  /** The owner confirmed the setup card in the project's own conversation. A second one is ignored. */
+  private confirmed(projectId: string, card: SetupCard, github: GithubChoice | null): void {
+    if (this.store.project(projectId)?.setup !== "setting-up") return;
+    try {
+      this.create(projectId, card, github);
+    } catch (e) {
+      this.log("warn", `couldn't create ${projectId}: ${(e as Error).message}`);
+    }
+  }
+
+  private create(projectId: string, card: SetupCard, github: GithubChoice | null): void {
+    const proc = this.processes.get(projectId)!;
+    // Takes the state at once, so nothing else starts; the steps begin when the host has let go of the folder.
+    const work = this.starter.create(projectId, card, github, () => proc.stop());
+    proc.project = this.store.project(projectId)!;
+    this.store.log("project", `creating ${proc.project.name}${github ? ` on GitHub (${github.account}, ${github.visibility})` : ", local only"}`, { projectId });
+    this.schedulePush();
+    void work.then((ok) => {
+      if (this.stopping) return;
+      proc.project = this.store.setSetup(projectId, ok ? "writing-docs" : "failed");
+      this.store.log("project", ok ? `${proc.project.name} created` : `creating ${proc.project.name} stopped at a step that failed`, { projectId });
+      if (ok) void this.wake(proc, true).catch(() => {});
+      else this.tellOwners(proc.project, `Creating ${proc.project.name} stopped: a step failed`);
+      this.schedulePush();
+    });
+  }
+
+  private setupDone(projectId: string, how: string): void {
+    const proc = this.processes.get(projectId);
+    if (!proc || this.store.project(projectId)?.setup !== "writing-docs") return;
+    proc.project = this.store.setSetup(projectId, "ready");
+    this.store.log("project", `${proc.project.name} is ready: ${how}`, { projectId });
+    this.tellOwners(proc.project, `${proc.project.name} is ready`);
+    this.schedulePush();
+  }
+
+  /** A push to hub owners who aren't connected; a connected app sees it on the card. */
+  private tellOwners(project: Project, body: string): void {
+    for (const p of this.store.people()) if (p.hubOwner && !this.online.has(p.id)) void this.pushTo(p.id, { title: project.name, body, kind: "planning", projectId: project.id });
+  }
+
+  private stuck(project: Project, proc: ProjectProcess): boolean {
+    if (project.setup !== "writing-docs") return false;
+    const since = this.store.setupOf(project.id)?.finishedAt;
+    return this.paused !== null || proc.state === "failed" || (since ? this.now().getTime() - new Date(since).getTime() > (this.opts.stuckAfterMs ?? 10 * 60_000) : false);
+  }
+
+  /** The requests that take a while answer when they're done. */
+  private later(conn: Conn, replyTo: string, work: Promise<WithoutId<HubMessage>>): void {
+    work.then(
+      (reply) => {
+        this.send(conn, reply);
+        this.schedulePush();
+      },
+      (e: Error) => {
+        if (!(e instanceof HubError)) this.log("warn", `hub error: ${e.message}`);
+        this.error(conn, replyTo, e instanceof HubError ? e.code : "unavailable", e.message.slice(0, 500));
+      },
+    );
+  }
+
+  private async startProject(person: Person, name: string, root: string, replyTo: string): Promise<WithoutId<HubMessage>> {
+    const project = await this.starter.start(name, root);
+    this.processFor(project);
+    this.store.log("project", `project ${project.name} started (${project.root})`, { personId: person.id, projectId: project.id });
+    return { type: "hub.project", replyTo, projectId: project.id };
+  }
+
+  private async cancelSetup(person: Person, project: Project, replyTo: string): Promise<WithoutId<HubMessage>> {
+    const seed = this.store.setupOf(project.id)?.seedCommit ?? "";
+    const clean = await this.starter.untouched(project, seed);
+    if (this.store.project(project.id)?.setup !== "setting-up") throw new HubError("conflict", "the setup is already confirmed");
+    const proc = this.processFor(project);
+    this.store.forgetProject(project.id);
+    this.processes.delete(project.id);
+    this.store.log("project", `the setup of ${project.name} was cancelled${clean ? "" : `; ${project.root} was kept (it holds other files)`}`, { personId: person.id });
+    // The lead may be in the middle of a reply: give it a moment, then end it.
+    const patience = setTimeout(() => proc.cutShort(), 20_000);
+    void proc.stop().then(async () => {
+      clearTimeout(patience);
+      await this.starter.deleteFolders(project, clean && (await this.starter.untouched(project, seed)));
+    });
+    return { type: "hub.setup.cancelled", replyTo, keptFolder: clean ? null : project.root };
   }
 
   /** One lead hit the usage limit: every lead pauses until it resets (product 0004 decision 17). */
@@ -261,6 +381,7 @@ export class Hub {
 
   /** Stops hosts nobody uses: no one connected, nothing running, idle long enough (decision 5). */
   private idleCheck(): void {
+    if (this.store.projects().some((p) => p.setup === "writing-docs")) this.schedulePush(); // "stuck" comes with time
     const now = Date.now();
     for (const p of this.processes.values()) {
       if (p.state !== "running" || p.project.alwaysOn || p.connected.length || p.busy) continue;
@@ -393,7 +514,7 @@ export class Hub {
   // ---- the app's hub connection -------------------------------------------------
 
   private accept(ws: WebSocket, remote: string): void {
-    const conn: Conn = { ws, remote, person: null, device: null, helloTimer: null, alive: true, lastCards: "" };
+    const conn: Conn = { ws, remote, person: null, device: null, helloTimer: null, alive: true, lastCards: "", version: "0.0" };
     this.conns.add(conn);
     conn.helloTimer = setTimeout(() => this.refuse(conn, "timeout", "no hello received in time"), this.opts.helloTimeoutMs ?? 10_000);
     ws.on("pong", () => (conn.alive = true));
@@ -472,6 +593,7 @@ export class Hub {
 
   private versionCheck(conn: Conn, m: { id: string; version: string }): boolean {
     const v = checkVersion(m.version);
+    conn.version = m.version;
     if (v.ok) return true;
     const message =
       v.update === "client"
@@ -581,7 +703,7 @@ export class Hub {
     return this.store.projectsOf(person.id).map(({ project, role }) => {
       const p = this.processes.get(project.id);
       const pc = p?.pcWaiting.get(person.id) ?? 0;
-      return { id: project.id, name: project.name, role, state: p?.state ?? "asleep", waiting: p?.waiting.get(person.id) ?? 0, ...(pc ? { waitingForPc: pc } : {}), ...(p?.state === "running" && p.activity ? { activity: p.activity } : {}) };
+      return { id: project.id, name: project.name, role, state: p?.state ?? "asleep", waiting: p?.waiting.get(person.id) ?? 0, ...(pc ? { waitingForPc: pc } : {}), ...(p?.state === "running" && p.activity ? { activity: p.activity } : {}), ...(project.setup !== "ready" ? { setup: project.setup } : {}) };
     });
   }
 
@@ -590,6 +712,7 @@ export class Hub {
     return {
       projects: this.store.projects().map((project) => {
         const p = this.processFor(project);
+        const progress = this.starter.progress(project.id);
         return {
           id: project.id,
           name: project.name,
@@ -602,6 +725,10 @@ export class Hub {
           error: p.error,
           connected: p.connected.map((id) => names.get(id)).filter((n): n is string => !!n),
           waitingFor: p.waitingFor,
+          ...(project.setup !== "ready" ? { setup: project.setup } : {}),
+          ...(progress && (project.setup !== "ready" || project.localOnly) ? { progress } : {}),
+          ...(this.stuck(project, p) ? { stuck: true } : {}),
+          ...(project.localOnly ? { localOnly: true } : {}),
         };
       }),
       people: this.store.people().map((p) => ({
@@ -720,6 +847,7 @@ export class Hub {
     if (m.type === "hub.open") {
       const project = this.store.project(m.projectId);
       if (!project || !this.store.roleOn(person.id, project.id)) throw new HubError("not_found", `no project ${m.projectId}`);
+      if (project.setup !== "ready" && Number(conn.version.split(".")[1]) < 3) throw new HubError("not_allowed", `${project.name} is being set up: update the Huddle app to open it`);
       const proc = this.processFor(project);
       this.wake(proc).then(
         () =>
@@ -782,6 +910,35 @@ export class Hub {
         this.send(conn, { type: "hub.project", replyTo: m.id, projectId: project.id, ...(starter ? { starter } : {}) });
         return changed();
       }
+      case "hub.setup.check":
+        return this.later(conn, m.id, this.starter.check(m.name, m.root).then((r) => ({ type: "hub.setup.checked", replyTo: m.id, ...r })));
+      case "hub.github":
+        return this.later(conn, m.id, this.starter.github().then((r) => ({ type: "hub.github", replyTo: m.id, ...r })));
+      case "hub.setup.start":
+        return this.later(conn, m.id, this.startProject(person, m.name, m.root, m.id));
+      case "hub.setup.cancel": {
+        const project = this.mustProject(m.projectId);
+        if (project.setup !== "setting-up") throw new HubError("conflict", "only a setup that isn't confirmed yet can be cancelled");
+        return this.later(conn, m.id, this.cancelSetup(person, project, m.id));
+      }
+      case "hub.setup.retry": {
+        const project = this.mustProject(m.projectId);
+        const s = this.store.setupOf(project.id);
+        if (project.setup !== "failed" || !s?.card) throw new HubError("conflict", "there is nothing to try again");
+        this.create(project.id, s.card, m.github === undefined ? s.github : m.github);
+        return ok();
+      }
+      case "hub.setup.open": {
+        const project = this.mustProject(m.projectId);
+        if (project.setup !== "writing-docs") throw new HubError("conflict", "the project isn't waiting for its docs");
+        this.setupDone(project.id, `${person.name} opened it before the docs were done`);
+        return ok();
+      }
+      case "hub.project.publish": {
+        const project = this.mustProject(m.projectId);
+        if (project.setup !== "ready" || !project.localOnly) throw new HubError("conflict", `${project.name} isn't a local-only project`);
+        return this.later(conn, m.id, this.publish(person, project, m.github, m.id));
+      }
       case "hub.project.update": {
         const project = this.store.updateProject(m.projectId, {
           ...(m.idleMinutes !== undefined ? { idleMinutes: m.idleMinutes } : {}),
@@ -798,6 +955,7 @@ export class Hub {
       }
       case "hub.project.remove": {
         const project = this.mustProject(m.projectId);
+        if (project.setup === "creating" || this.starter.isRunning(project.id)) throw new HubError("conflict", "it's being created: wait until that's done");
         const proc = this.processes.get(project.id);
         this.store.removeProject(project.id);
         this.processes.delete(project.id);
@@ -874,6 +1032,25 @@ export class Hub {
       case "hub.activity":
         return this.send(conn, { type: "hub.activity", replyTo: m.id, entries: this.store.activity(m.limit ?? 100) });
     }
+  }
+
+  /** Starts the publishing and answers; the steps then show on the project's card. */
+  private async publish(person: Person, project: Project, github: GithubChoice, replyTo: string): Promise<WithoutId<HubMessage>> {
+    const proc = this.processFor(project);
+    // The agents finish what they're doing first; nobody opens it meanwhile (hub 0004 "Publish").
+    const { work } = await this.starter.publish(project.id, github, () => proc.stop());
+    this.store.log("project", `publishing ${project.name} to GitHub (${github.account}, ${github.visibility})`, { personId: person.id, projectId: project.id });
+    this.schedulePush();
+    void work.then((ok) => {
+      if (ok) {
+        proc.project = this.store.setSetup(project.id, "ready", false);
+        const names = [github.root, ...Object.values(github.repos)].map((r) => `https://github.com/${github.account}/${r}`).join(", ");
+        proc.event(`The hub owner published this project to GitHub: ${names}. It had no remote until now. Put the addresses in the docs (the root CLAUDE.md, and where commits are linked), and commit. Pushing needs approval as usual.`);
+      }
+      this.store.log("project", ok ? `${project.name} is on GitHub` : `publishing ${project.name} stopped at a step that failed`, { projectId: project.id });
+      this.schedulePush();
+    });
+    return { type: "ok", replyTo };
   }
 
   private mustProject(id: string): Project {

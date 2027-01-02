@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hash, INVITE_LIFETIME_MS, newInviteCode, newToken, normalizeCode } from "@huddle/host/dist/store.js";
-import { ProjectSettings, type Grant, type ProjectSettings as Settings } from "@huddle/protocol";
+import { ProjectSettings, type GithubChoice, type Grant, type SetupCard, type SetupState, type SetupStep, type ProjectSettings as Settings } from "@huddle/protocol";
 import type { z } from "zod";
 
 /** Numbered migrations; each runs once, in order. Never edit one that has shipped. */
@@ -87,6 +87,21 @@ const MIGRATIONS: string[] = [
      expires_at TEXT NOT NULL,
      used_at TEXT
    );`,
+  // Starting a project (hub 0004): where a setup stands, the confirmed setup with its steps, the hub's settings.
+  `ALTER TABLE projects ADD COLUMN setup TEXT NOT NULL DEFAULT 'ready' CHECK (setup IN ('setting-up', 'creating', 'failed', 'writing-docs', 'ready'));
+   ALTER TABLE projects ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE project_setups (
+     project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL DEFAULT 'create' CHECK (kind IN ('create', 'publish')),
+     seed_commit TEXT NOT NULL,
+     card TEXT,
+     github TEXT,
+     steps TEXT NOT NULL DEFAULT '[]',
+     created TEXT NOT NULL DEFAULT '[]',
+     started_at TEXT,
+     finished_at TEXT
+   );
+   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
 ];
 
 /** How long a phone's pairing code works (hub 0002 decision 2). */
@@ -137,6 +152,24 @@ export interface Project {
   idleMinutes: number;
   alwaysOn: boolean;
   settings: Settings;
+  /** "ready" once its docs are filled in (or at once, for an added project). */
+  setup: SetupState | "ready";
+  /** Started here without GitHub: no remote yet (hub 0004 decision 6). */
+  localOnly: boolean;
+}
+
+/** A started project's confirmed setup and the creation's (or a later publishing's) steps. */
+export interface SetupRow {
+  kind: "create" | "publish";
+  /** The commit the hub made at the start: cancelling deletes the folder only if nothing else is in it. */
+  seedCommit: string;
+  card: SetupCard | null;
+  github: GithubChoice | null;
+  steps: SetupStep[];
+  /** Repositories the hub itself made on GitHub ("account/name"). */
+  created: string[];
+  startedAt: string | null;
+  finishedAt: string | null;
 }
 
 type Row = Record<string, unknown>;
@@ -158,6 +191,8 @@ const toProject = (r: Row): Project => ({
   idleMinutes: Number(r.idle_minutes),
   alwaysOn: Number(r.always_on) === 1,
   settings: ProjectSettings.parse(JSON.parse(String(r.settings))),
+  setup: String(r.setup) as Project["setup"],
+  localOnly: Number(r.local_only) === 1,
 });
 
 /** A project's id from its name: lower case, dashes (hub 0001 decision 10). */
@@ -416,6 +451,59 @@ export class HubStore {
     });
   }
 
+  // ---- starting projects (hub 0004) -------------------------------------------------
+
+  setSetup(id: string, setup: Project["setup"], localOnly?: boolean): Project {
+    this.db.prepare("UPDATE projects SET setup = ?, local_only = COALESCE(?, local_only) WHERE id = ?").run(setup, localOnly === undefined ? null : localOnly ? 1 : 0, id);
+    const p = this.project(id);
+    if (!p) throw new HubError("not_found", `no project ${id}`);
+    return p;
+  }
+
+  setupOf(projectId: string): SetupRow | null {
+    const r = this.db.prepare("SELECT * FROM project_setups WHERE project_id = ?").get(projectId) as Row | undefined;
+    if (!r) return null;
+    return {
+      kind: r.kind as SetupRow["kind"],
+      seedCommit: String(r.seed_commit),
+      card: r.card ? (JSON.parse(String(r.card)) as SetupCard) : null,
+      github: r.github ? (JSON.parse(String(r.github)) as GithubChoice) : null,
+      steps: JSON.parse(String(r.steps)) as SetupStep[],
+      created: JSON.parse(String(r.created)) as string[],
+      startedAt: (r.started_at as string | null) ?? null,
+      finishedAt: (r.finished_at as string | null) ?? null,
+    };
+  }
+
+  saveSetup(projectId: string, s: SetupRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_setups (project_id, kind, seed_commit, card, github, steps, created, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (project_id) DO UPDATE SET kind = excluded.kind, card = excluded.card, github = excluded.github, steps = excluded.steps,
+           created = excluded.created, started_at = excluded.started_at, finished_at = excluded.finished_at`,
+      )
+      .run(projectId, s.kind, s.seedCommit, s.card ? JSON.stringify(s.card) : null, s.github ? JSON.stringify(s.github) : null, JSON.stringify(s.steps), JSON.stringify(s.created), s.startedAt, s.finishedAt);
+  }
+
+  /** A cancelled setup leaves nothing, so its name and id are free again (decision 9). */
+  forgetProject(id: string): void {
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM project_setups WHERE project_id = ?").run(id);
+      this.db.prepare("DELETE FROM access WHERE project_id = ?").run(id);
+      this.db.prepare("DELETE FROM usage WHERE project_id = ?").run(id);
+      this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    });
+  }
+
+  setting(key: string): string | null {
+    const r = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as Row | undefined;
+    return r ? String(r.value) : null;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
   // ---- access ---------------------------------------------------------------------
 
   /** A person's role on a project: the hub owner owns every project (product 0004 decision 6). */
@@ -423,6 +511,7 @@ export class HubStore {
     const p = this.person(personId);
     if (!p || !this.project(projectId)) return null;
     if (p.hubOwner) return "owner";
+    if (this.project(projectId)!.setup !== "ready") return null; // only the hub owner until it's set up (product 0008 decision 11)
     const r = this.db.prepare("SELECT role FROM access WHERE person_id = ? AND project_id = ?").get(personId, projectId) as Row | undefined;
     return r ? (r.role as ProjectRole) : null;
   }
